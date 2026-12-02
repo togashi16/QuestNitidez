@@ -25,7 +25,7 @@ jobs:
       - name: Compilar
         run: |
           set -o pipefail
-          gradle assembleDebug 2>&1 | tee build.log || {
+          gradle assembleDebug testDebugUnitTest 2>&1 | tee build.log || {
             grep -E "^e: |error:|What went wrong|Could not|^  > |^> [^T]|Unresolved|Duplicate" build.log | grep -v "> Task" | head -9 | while IFS= read -r l; do echo "::error::$l"; done
             exit 1
           }
@@ -36,14 +36,21 @@ jobs:
           name: QuestNitidez-apk
           path: app/build/outputs/apk/debug/app-debug.apk
 
+      - name: Subir APK de Dormir Tareas
+        uses: actions/upload-artifact@v4
+        with:
+          name: DormirTareas-apk
+          path: dormir/build/outputs/apk/debug/dormir-debug.apk
+
       - name: Guardar APK en la rama "apk"
         if: github.ref == 'refs/heads/main'
         run: |
           mkdir out && cp app/build/outputs/apk/debug/app-debug.apk out/QuestNitidez.apk
+          cp dormir/build/outputs/apk/debug/dormir-debug.apk out/DormirTareas.apk
           cd out
           git init -q -b apk
           git config user.name "github-actions"
           git config user.email "actions@github.com"
-          git add QuestNitidez.apk
+          git add QuestNitidez.apk DormirTareas.apk
           git commit -qm "APK compilado"
           git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}" apk

@@ -13,4 +13,4 @@ dependencyResolutionManagement {
     }
 }
 rootProject.name = "QuestNitidez"
-include(":app")
+include(":app", ":dormir")
