@@ -26,6 +26,42 @@ object AppMatch {
     )
     private val trailingJunk = setOf("porfa", "ahora", "ya", "rapido", "rika", "rica", "please", "porfis")
 
+    /** Que cerrar: la app que esta en pantalla, todas, o una por nombre. */
+    sealed class Close {
+        object Current : Close()
+        object All : Close()
+        data class Named(val name: String) : Close()
+    }
+
+    private val closeVerbs = Regex(
+        "^(?:(?:oye|porfa|por favor|puedes|podrias|me puedes|me podrias|quiero|quisiera|me|tu|ahora|ya)\\s+)*" +
+            "(?:cierra|cierrame|cierrala|cierralo|cierralas|cierres|cerrar|cerrarme|cierre|quita|quitame|mata|" +
+            "deten|sal de|salte de|salir de|finaliza|termina)(?:\\s+(.*))?$"
+    )
+    private val currentWords = setOf(
+        "esto", "eso", "esta", "este", "ese", "esa", "aqui", "actual", "abierta", "abierto", "ahorita", "ya", "ahora"
+    )
+    private val allWords = setOf("todo", "todas", "todos")
+    private val rikaNames = setOf("rika", "rica", "rikka", "erika")
+
+    /** "cierra YouTube" -> Named("youtube"); "cierra la app" -> Current; "cierra todo" -> All. */
+    fun parseClose(command: String): Close? {
+        val n = Wake.norm(command).removeSuffix(" por favor").trim()
+        val m = closeVerbs.find(n) ?: return null
+        val raw = m.groupValues[1].split(" ").filter { it.isNotBlank() }
+        if (raw.any { it in rikaNames }) return null // "cierra Rika" apaga a Rika (lo ve Wake.isStop)
+        var words = raw
+        while (words.isNotEmpty() && words.first() in leadingJunk) words = words.drop(1)
+        while (words.isNotEmpty() && words.last() in trailingJunk) words = words.dropLast(1)
+        if (words.isNotEmpty() && words.first() in allWords) return Close.All
+        val meaningful = words.filter { it !in leadingJunk && it !in trailingJunk }
+        if (meaningful.all { it in currentWords }) {
+            // "cierra las apps" (en plural y sin nombre) = cerrar todas.
+            return if (raw.any { it == "apps" || it == "aplicaciones" }) Close.All else Close.Current
+        }
+        return Close.Named(words.joinToString(" "))
+    }
+
     /** Si es una orden de abrir algo, devuelve el nombre de la app ("youtube"). Si no, null. */
     fun parseOpen(command: String): String? {
         var n = Wake.norm(command).removeSuffix(" por favor").trim()

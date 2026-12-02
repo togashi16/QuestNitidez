@@ -45,10 +45,9 @@ object Wake {
         "duermete", "adios", "hasta luego", "hasta manana", "deja de escuchar", "bye", "chao", "chau"
     )
 
-    /** Solo si es la frase exacta: "cierra la app de youtube" NO apaga a Rika. */
+    /** Solo si es la frase exacta. "cierra", "cierra la app"... ahora cierran la app abierta, no a Rika. */
     private val exactStops = setOf(
-        "cierra", "apaga", "termina", "cierra la app", "cierra la aplicacion", "apaga la app",
-        "cierra rika", "apaga rika", "cierrate rika"
+        "apaga", "apaga rika", "apaga rica", "cierra rika", "cierra rica", "cierrate rika", "cierrate rica"
     )
 
     private val nevermind = setOf(

@@ -26,7 +26,7 @@ import android.view.WindowManager
  */
 class AppLauncher(private val ctx: Context) {
 
-    data class Target(val name: String, val intent: Intent)
+    data class Target(val name: String, val intent: Intent, val pkg: String?)
     enum class Result { OPENED, NOTIFIED, FAILED }
 
     private val main = Handler(Looper.getMainLooper())
@@ -42,21 +42,51 @@ class AppLauncher(private val ctx: Context) {
         val app = AppMatch.best(target, apps)
         if (app != null) {
             val i = pm.getLaunchIntentForPackage(app.packageName)
-            if (i != null) return Target(app.label, i)
+            if (i != null) return Target(app.label, i, app.packageName)
         }
         val g = AppMatch.generic(target) ?: return null
         val i = genericIntent(g, pm) ?: return null
         @Suppress("DEPRECATION")
-        if (pm.resolveActivity(i, 0) == null) return null
-        return Target(AppMatch.genericName(g), i)
+        val r = pm.resolveActivity(i, 0) ?: return null
+        val pkg = r.activityInfo?.packageName?.takeIf { it != "android" }
+        return Target(AppMatch.genericName(g), i, pkg)
     }
+
+    /** Paquete del launcher (la pantalla de inicio). */
+    fun homePackage(): String? = try {
+        @Suppress("DEPRECATION")
+        ctx.packageManager.resolveActivity(homeIntent(), PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo?.packageName
+    } catch (_: Exception) {
+        null
+    }
+
+    /** Nombre visible de una app ("YouTube"). */
+    fun labelOf(pkg: String): String = try {
+        val pm = ctx.packageManager
+        @Suppress("DEPRECATION")
+        pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString()
+    } catch (_: Exception) {
+        "esa app"
+    }
+
+    /** Va a la pantalla de inicio. Devuelve false si Android no lo deja. */
+    fun goHome(): Boolean {
+        CloserService.instance?.let { return it.home() }
+        if (!Settings.canDrawOverlays(ctx)) return false
+        startWithOverlay(homeIntent().addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        return true
+    }
+
+    private fun homeIntent() = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
 
     /** Abre la app. Llamar en el hilo principal. */
     fun launch(t: Target): Result {
         val i = Intent(t.intent).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
         return try {
             when {
-                MainActivity.visible -> {
+                MainActivity.visible || CloserService.instance != null -> {
+                    // Con la pantalla de Rika abierta, o con su servicio de accesibilidad activo,
+                    // Android deja abrir apps directamente.
                     ctx.startActivity(i)
                     Result.OPENED
                 }
@@ -149,6 +179,6 @@ class AppLauncher(private val ctx: Context) {
         private const val CHANNEL = "rika_apps"
         private const val NOTIF_ID = 8
 
-        fun canOpenApps(ctx: Context) = Settings.canDrawOverlays(ctx)
+        fun canOpenApps(ctx: Context) = Settings.canDrawOverlays(ctx) || CloserService.instance != null
     }
 }

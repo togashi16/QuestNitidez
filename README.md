@@ -44,8 +44,9 @@ Las llaves se guardan solo en el celular; no van en el código.
 
 ## Usar
 - «Rika, ¿cuánta RAM tengo libre?» · «¿Cuánta memoria me queda, Rika?» · «Rika» (suena un *ding*) → «¿qué día es hoy?»
-- «Rika, apágate» / «Rika, adiós» la cierra. También el botón **Cerrar** de la notificación o de la app.
+- «Rika, apágate» / «Rika, adiós» / «Rika, ciérrate» la apaga. También el botón **Cerrar** de la notificación o de la app.
 - La notificación tiene **Preguntar** (sin decir su nombre) y **Callar** mientras habla.
 - **Abrir apps:** «Rika, abre YouTube», «Rika, ábreme el WhatsApp», «Rika, abre la cámara». Entiende cómo suelen salir los nombres al dictarlos («wasap», «yutub», «insta»…). Para que las abra estando en segundo plano, toca **Permitir abrir apps** y activa «Mostrar sobre otras apps» (en Xiaomi también «Mostrar ventanas emergentes en segundo plano»). Sin ese permiso te deja una notificación para tocarla.
+- **Cerrar apps:** «Rika, cierra YouTube», «Rika, cierra la app» (la que tienes en pantalla), «Rika, cierra todo». Android no deja que una app cierre otras, así que Rika toca «Forzar detención» por ti usando un servicio de accesibilidad: actívalo en la app con **Activar en Accesibilidad** (si sale «Configuración restringida»: **Info de Rika** → ⋮ → «Permitir configuración restringida»). Ojo: si fuerzas la detención de WhatsApp y similares, no llegan sus mensajes hasta volver a abrirla.
 
 Notas: mientras escucha se silencia el volumen multimedia para quitar el pitido del micrófono, pero solo si no hay otra app sonando (se puede desactivar). Escuchar todo el tiempo gasta batería. Si actualizas la app y Android dice que "no se instaló", desinstala la versión anterior primero (tendrás que pegar las llaves otra vez).

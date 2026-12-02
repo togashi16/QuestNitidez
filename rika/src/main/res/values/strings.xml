@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="closer_label">Rika: abrir y cerrar apps</string>
+    <string name="closer_description">Permite que Rika cierre apps cuando se lo pides con la voz («Rika, cierra YouTube», «Rika, cierra la app», «Rika, cierra todo») y que las abra estando en segundo plano. Rika solo usa este permiso para tocar «Forzar detención» o «Cerrar todo» cuando tú se lo pides; no lee ni guarda lo que hay en tu pantalla.</string>
+</resources>

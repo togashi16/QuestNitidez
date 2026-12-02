@@ -45,6 +45,7 @@ class MainActivity : Activity() {
     private lateinit var muteBeep: CheckBox
     private lateinit var offlineAsr: CheckBox
     private lateinit var appsStatus: TextView
+    private lateinit var closeStatus: TextView
     private var testVoice: Voice? = null
     private var afterPermission: (() -> Unit)? = null
     private val onState: () -> Unit = { refresh() }
@@ -160,6 +161,23 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun openAccessibility() {
+        try {
+            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            toast("Busca «Rika: abrir y cerrar apps» y actívalo.")
+        } catch (_: Exception) {
+            toast("No pude abrir Accesibilidad. Búscala en Ajustes.")
+        }
+    }
+
+    private fun openRikaInfo() {
+        try {
+            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+            toast("Toca ⋮ (arriba a la derecha) → «Permitir configuración restringida».")
+        } catch (_: Exception) {
+        }
+    }
+
     private fun withPermissions(then: () -> Unit) {
         val need = mutableListOf<String>()
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
@@ -216,6 +234,10 @@ class MainActivity : Activity() {
     }
 
     private fun refresh() {
+        val canClose = CloserService.isEnabled(this)
+        closeStatus.text = if (canClose) "✔ Activado: di «Rika, cierra YouTube», «Rika, cierra la app» o «Rika, cierra todo»."
+            else "Falta activar a Rika en Accesibilidad."
+        closeStatus.setTextColor(if (canClose) accent2 else muted)
         val canOpen = AppLauncher.canOpenApps(this)
         appsStatus.text = if (canOpen) "✔ Permiso listo: di «Rika, abre YouTube»." else "Falta el permiso «Mostrar sobre otras apps»."
         appsStatus.setTextColor(if (canOpen) accent2 else muted)
@@ -335,6 +357,21 @@ class MainActivity : Activity() {
             LinearLayout.LayoutParams.MATCH_PARENT, dp(52)
         ).apply { topMargin = dp(10) })
         root.addView(apps)
+
+        // Cerrar apps
+        val close = card()
+        close.addView(section("Cerrar apps con la voz"))
+        close.addView(hint("Di «Rika, cierra YouTube», «Rika, cierra la app» (la que tienes en pantalla) o «Rika, cierra todo». Para apagar a Rika di «Rika, apágate» o «Rika, adiós»."))
+        close.addView(hint("Android no deja que una app cierre otras, así que Rika lo hace tocando «Forzar detención» por ti (verás la pantalla de ajustes un segundo). Para eso actívala en Accesibilidad. Con esto también abre apps sin el otro permiso."))
+        close.addView(hint("Si al activarla sale «Configuración restringida»: toca «Info de Rika» → ⋮ → «Permitir configuración restringida», y vuelve a activarla."))
+        close.addView(hint("Ojo: al forzar la detención de WhatsApp, Messenger, etc., no te llegan sus mensajes hasta que la vuelvas a abrir."))
+        closeStatus = label("", 14f, muted, bold = true).apply { setPadding(0, dp(6), 0, 0) }
+        close.addView(closeStatus)
+        val crow = row().apply { setPadding(0, dp(10), 0, 0) }
+        crow.addView(button("Activar en Accesibilidad", filled = true) { openAccessibility() }, weighted())
+        crow.addView(button("Info de Rika") { openRikaInfo() }, weighted())
+        close.addView(crow)
+        root.addView(close)
 
         // Bateria
         val bat = card()

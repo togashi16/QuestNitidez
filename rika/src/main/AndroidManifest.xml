@@ -37,6 +37,10 @@
         <intent>
             <action android:name="android.intent.action.SHOW_ALARMS" />
         </intent>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.HOME" />
+        </intent>
     </queries>
 
     <application
@@ -61,5 +65,19 @@
             android:name=".RikaService"
             android:exported="false"
             android:foregroundServiceType="microphone" />
+
+        <!-- Accesibilidad: para cerrar apps (tocar "Forzar detencion") cuando se lo pides -->
+        <service
+            android:name=".CloserService"
+            android:label="@string/closer_label"
+            android:exported="true"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/rika_accessibility" />
+        </service>
     </application>
 </manifest>

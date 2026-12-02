@@ -41,6 +41,9 @@ class RikaService : Service(), Ears.Listener {
 
         @Volatile var running = false
             private set
+
+        /** Nunca se cierran (pantalla de bloqueo, barra de estado...). */
+        private val SYSTEM_PACKAGES = setOf("android", "com.android.systemui")
     }
 
     private enum class Mode { LISTENING, THINKING, SPEAKING }
@@ -160,7 +163,12 @@ class RikaService : Service(), Ears.Listener {
             }
             else -> {
                 val app = AppMatch.parseOpen(q)
-                if (app != null) openApp(app, q) else answer(q)
+                val close = if (app == null) AppMatch.parseClose(q) else null
+                when {
+                    app != null -> openApp(app, q)
+                    close != null -> closeApp(close, q)
+                    else -> answer(q)
+                }
             }
         }
     }
@@ -189,6 +197,75 @@ class RikaService : Service(), Ears.Listener {
                     AppLauncher.Result.FAILED -> "[surprised] ¡Uy! No pude abrir ${found.name}."
                 }
                 say(reply)
+            }
+        }
+    }
+
+    /** "Rika, cierra YouTube" / "cierra la app" / "cierra todo". */
+    private fun closeApp(target: AppMatch.Close, question: String) {
+        val id = ++turn
+        voice.stop()
+        main.removeCallbacks(resumeRunnable)
+        mode = Mode.THINKING
+        ears.pause()
+        Chime.play(rising = true)
+        RikaState.add("Tú: $question")
+        setStatus("Cerrando…")
+        val reply: (String) -> Unit = { text -> main.post { if (id == turn && !closed) say(text) } }
+
+        val closer = CloserService.instance
+        if (closer == null) {
+            // Sin accesibilidad no se puede cerrar otra app; al menos se va al inicio.
+            reply(
+                if (launcher.goHome()) "[happy] Te regresé al inicio. Para cerrar apps del todo, actívame en Accesibilidad; en mi app te digo cómo."
+                else "[happy] Para cerrar apps necesito que me actives en Accesibilidad. En mi app te explico cómo."
+            )
+            return
+        }
+
+        fun stop(pkg: String, name: String) {
+            val inFront = closer.currentPackage() == pkg
+            closer.forceStop(pkg, goHome = inFront) { o ->
+                reply(
+                    when (o) {
+                        CloserService.Outcome.CLOSED -> "[happy] ¡Listo! Cerré $name."
+                        CloserService.Outcome.ALREADY_CLOSED -> "[happy] $name ya estaba cerrada."
+                        CloserService.Outcome.FAILED -> "[surprised] ¡Uy! No pude cerrar $name. No encontré el botón de forzar detención."
+                    }
+                )
+            }
+        }
+
+        when (target) {
+            AppMatch.Close.All -> closer.closeAll { o ->
+                reply(
+                    if (o == CloserService.Outcome.CLOSED) "[happy] ¡Listo! Cerré todas las apps."
+                    else "[surprised] ¡Uy! No encontré el botón de cerrar todo, pero te dejé en el inicio."
+                )
+            }
+            AppMatch.Close.Current -> {
+                val pkg = closer.currentPackage()
+                when {
+                    pkg == null || pkg == launcher.homePackage() || pkg in SYSTEM_PACKAGES ->
+                        reply("[happy] No hay ninguna app abierta ahorita.")
+                    pkg == packageName -> {
+                        closer.home()
+                        reply("[happy] Listo, cerré mi pantalla. Sigo aquí escuchándote.")
+                    }
+                    else -> stop(pkg, launcher.labelOf(pkg))
+                }
+            }
+            is AppMatch.Close.Named -> worker.execute {
+                val found = try { launcher.find(target.name) } catch (_: Exception) { null }
+                main.post {
+                    if (id != turn || closed) return@post
+                    val pkg = found?.pkg
+                    when {
+                        pkg == null -> reply("[empathetic] Mmm, no encontré ninguna app que se llame ${target.name}.")
+                        pkg == packageName -> goodbye()
+                        else -> stop(pkg, found?.name ?: launcher.labelOf(pkg))
+                    }
+                }
             }
         }
     }

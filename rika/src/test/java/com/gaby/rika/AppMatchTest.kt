@@ -78,7 +78,7 @@ class AppMatchTest {
 
     @Test fun cerrarOtraAppNoApagaARika() {
         assertEquals(false, Wake.isStop("cierra la app de YouTube"))
-        assertEquals(true, Wake.isStop("cierra la app"))
+        assertEquals(false, Wake.isStop("cierra la app"))
         assertEquals(true, Wake.isStop("apágate"))
     }
 
@@ -86,5 +86,33 @@ class AppMatchTest {
         val cmd = Wake.find("Rika, abre YouTube")?.command
         assertEquals("abre YouTube", cmd)
         assertEquals("youtube", AppMatch.parseOpen(cmd!!))
+    }
+
+    @Test fun entiendeOrdenesDeCerrar() {
+        assertEquals(AppMatch.Close.Named("youtube"), AppMatch.parseClose("cierra YouTube"))
+        assertEquals(AppMatch.Close.Named("whatsapp"), AppMatch.parseClose("ciérrame el WhatsApp"))
+        assertEquals(AppMatch.Close.Named("youtube"), AppMatch.parseClose("cierra la app de YouTube"))
+        assertEquals(AppMatch.Close.Named("spotify"), AppMatch.parseClose("puedes cerrar spotify por favor"))
+        assertEquals(AppMatch.Close.Named("free fire"), AppMatch.parseClose("sal de free fire"))
+        assertEquals(AppMatch.Close.Current, AppMatch.parseClose("cierra"))
+        assertEquals(AppMatch.Close.Current, AppMatch.parseClose("cierra la app"))
+        assertEquals(AppMatch.Close.Current, AppMatch.parseClose("cierra esta app"))
+        assertEquals(AppMatch.Close.Current, AppMatch.parseClose("ciérrala"))
+        assertEquals(AppMatch.Close.Current, AppMatch.parseClose("cierra esto"))
+        assertEquals(AppMatch.Close.All, AppMatch.parseClose("cierra todo"))
+        assertEquals(AppMatch.Close.All, AppMatch.parseClose("cierra todas las apps"))
+        assertEquals(AppMatch.Close.All, AppMatch.parseClose("cierra las apps"))
+        assertNull(AppMatch.parseClose("cierra Rika"))
+        assertNull(AppMatch.parseClose("qué hora es"))
+        assertNull(AppMatch.parseClose("abre YouTube"))
+        assertNull(AppMatch.parseClose("a qué hora cierra el banco"))
+    }
+
+    @Test fun cerrarConNombreDeRika() {
+        val cmd = Wake.find("Rika, cierra YouTube")?.command
+        assertEquals("cierra YouTube", cmd)
+        assertEquals(false, Wake.isStop(cmd!!))
+        assertEquals(AppMatch.Close.Named("youtube"), AppMatch.parseClose(cmd))
+        assertEquals("com.google.android.youtube", pkg("youtube"))
     }
 }
