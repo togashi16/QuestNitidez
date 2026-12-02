@@ -44,6 +44,7 @@ class MainActivity : Activity() {
     private lateinit var webSearch: CheckBox
     private lateinit var muteBeep: CheckBox
     private lateinit var offlineAsr: CheckBox
+    private lateinit var appsStatus: TextView
     private var testVoice: Voice? = null
     private var afterPermission: (() -> Unit)? = null
     private val onState: () -> Unit = { refresh() }
@@ -71,11 +72,13 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        visible = true
         RikaState.listen(onState)
         refresh()
     }
 
     override fun onPause() {
+        visible = false
         RikaState.unlisten(onState)
         saveSettings(notifyService = false)
         super.onPause()
@@ -145,6 +148,18 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun allowOpeningApps() {
+        if (AppLauncher.canOpenApps(this)) {
+            toast("¡Listo! Rika ya puede abrir tus apps.")
+            return
+        }
+        try {
+            startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+        } catch (e: Exception) {
+            try { startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION)) } catch (_: Exception) {}
+        }
+    }
+
     private fun withPermissions(then: () -> Unit) {
         val need = mutableListOf<String>()
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
@@ -201,6 +216,9 @@ class MainActivity : Activity() {
     }
 
     private fun refresh() {
+        val canOpen = AppLauncher.canOpenApps(this)
+        appsStatus.text = if (canOpen) "✔ Permiso listo: di «Rika, abre YouTube»." else "Falta el permiso «Mostrar sobre otras apps»."
+        appsStatus.setTextColor(if (canOpen) accent2 else muted)
         val on = RikaService.running
         statusView.text = if (on) "● ${RikaState.status}" else "○ Apagada"
         statusView.setTextColor(if (on) accent2 else muted)
@@ -246,7 +264,7 @@ class MainActivity : Activity() {
         val write = card()
         write.addView(section("Escríbele (te responde con voz)"))
         val wrow = row()
-        questionInput = input("¿Cuánta RAM tengo libre?").apply {
+        questionInput = input("¿Cuánta RAM tengo libre? · abre YouTube").apply {
             imeOptions = EditorInfo.IME_ACTION_SEND
             setOnEditorActionListener { _, id, _ -> if (id == EditorInfo.IME_ACTION_SEND) { sendTyped(); true } else false }
         }
@@ -306,6 +324,17 @@ class MainActivity : Activity() {
         keys.addView(krow)
         keys.addView(hint("Las llaves se guardan solo en este celular."))
         root.addView(keys)
+
+        // Abrir apps
+        val apps = card()
+        apps.addView(section("Abrir apps con la voz"))
+        apps.addView(hint("Di «Rika, abre WhatsApp», «Rika, ábreme la cámara»… Android solo deja que Rika abra apps estando en segundo plano si le das el permiso «Mostrar sobre otras apps». En Xiaomi activa también «Mostrar ventanas emergentes en segundo plano» (en Otros permisos)."))
+        appsStatus = label("", 14f, muted, bold = true).apply { setPadding(0, dp(6), 0, 0) }
+        apps.addView(appsStatus)
+        apps.addView(button("Permitir abrir apps") { allowOpeningApps() }, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, dp(52)
+        ).apply { topMargin = dp(10) })
+        root.addView(apps)
 
         // Bateria
         val bat = card()
@@ -405,4 +434,10 @@ class MainActivity : Activity() {
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
     private fun toast(t: String) = Toast.makeText(this, t, Toast.LENGTH_LONG).show()
     private fun main(block: () -> Unit) = window.decorView.post(block)
+
+    companion object {
+        /** La pantalla de Rika esta a la vista (entonces puede abrir apps sin permiso extra). */
+        @Volatile var visible = false
+            private set
+    }
 }

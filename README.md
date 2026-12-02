@@ -46,5 +46,6 @@ Las llaves se guardan solo en el celular; no van en el código.
 - «Rika, ¿cuánta RAM tengo libre?» · «¿Cuánta memoria me queda, Rika?» · «Rika» (suena un *ding*) → «¿qué día es hoy?»
 - «Rika, apágate» / «Rika, adiós» la cierra. También el botón **Cerrar** de la notificación o de la app.
 - La notificación tiene **Preguntar** (sin decir su nombre) y **Callar** mientras habla.
+- **Abrir apps:** «Rika, abre YouTube», «Rika, ábreme el WhatsApp», «Rika, abre la cámara». Entiende cómo suelen salir los nombres al dictarlos («wasap», «yutub», «insta»…). Para que las abra estando en segundo plano, toca **Permitir abrir apps** y activa «Mostrar sobre otras apps» (en Xiaomi también «Mostrar ventanas emergentes en segundo plano»). Sin ese permiso te deja una notificación para tocarla.
 
-Notas: mientras escucha se silencia el volumen multimedia para quitar el pitido del micrófono (se puede desactivar). Escuchar todo el tiempo gasta batería. Si actualizas la app y Android dice que "no se instaló", desinstala la versión anterior primero (tendrás que pegar las llaves otra vez).
+Notas: mientras escucha se silencia el volumen multimedia para quitar el pitido del micrófono, pero solo si no hay otra app sonando (se puede desactivar). Escuchar todo el tiempo gasta batería. Si actualizas la app y Android dice que "no se instaló", desinstala la versión anterior primero (tendrás que pegar las llaves otra vez).

@@ -39,10 +39,16 @@ object Wake {
         "cuentame", "explicame", "ayudame", "busca", "oye", "hola", "recuerdame", "di", "ponme", "tienes"
     )
 
+    /** Pueden ir seguidas de mas palabras ("adios rika", "apagate ya"). */
     private val stops = listOf(
         "apagate", "apaguese", "cierrate", "desactivate", "descansa", "vete a dormir", "a dormir",
-        "duermete", "adios", "hasta luego", "hasta manana", "deja de escuchar", "cierra la app",
-        "cierra la aplicacion", "apaga la app", "bye", "chao", "chau"
+        "duermete", "adios", "hasta luego", "hasta manana", "deja de escuchar", "bye", "chao", "chau"
+    )
+
+    /** Solo si es la frase exacta: "cierra la app de youtube" NO apaga a Rika. */
+    private val exactStops = setOf(
+        "cierra", "apaga", "termina", "cierra la app", "cierra la aplicacion", "apaga la app",
+        "cierra rika", "apaga rika", "cierrate rika"
     )
 
     private val nevermind = setOf(
@@ -95,7 +101,7 @@ object Wake {
     fun isStop(command: String): Boolean {
         val n = norm(command)
         if (n.isEmpty() || n.split(" ").size > 5) return false
-        if (n == "cierra" || n == "apaga" || n == "termina") return true
+        if (n in exactStops) return true
         return stops.any { n == it || n.startsWith("$it ") }
     }
 

@@ -42,6 +42,15 @@ class Ears(private val ctx: Context, private val prefs: Prefs, private val liste
         restart(300)
     }
 
+    /** Cada segundo: si otra app empezo a sonar (YouTube, musica...), se le devuelve el volumen. */
+    private val musicWatch = object : Runnable {
+        override fun run() {
+            if (!active) return
+            syncMute()
+            main.postDelayed(this, 1000)
+        }
+    }
+
     val isActive get() = active
 
     fun resume() {
@@ -54,7 +63,9 @@ class Ears(private val ctx: Context, private val prefs: Prefs, private val liste
             return
         }
         active = true
-        mute()
+        syncMute()
+        main.removeCallbacks(musicWatch)
+        main.postDelayed(musicWatch, 1000)
         startSession()
     }
 
@@ -63,6 +74,7 @@ class Ears(private val ctx: Context, private val prefs: Prefs, private val liste
         active = false
         main.removeCallbacks(restartRunnable)
         main.removeCallbacks(watchdog)
+        main.removeCallbacks(musicWatch)
         try { sr?.cancel() } catch (_: Exception) {}
         unmute()
     }
@@ -89,6 +101,7 @@ class Ears(private val ctx: Context, private val prefs: Prefs, private val liste
         main.removeCallbacks(watchdog)
         try {
             val r = sr ?: create().also { sr = it }
+            syncMute()
             sessionStart = SystemClock.elapsedRealtime()
             r.startListening(intent())
             main.postDelayed(watchdog, 30_000)
@@ -128,7 +141,17 @@ class Ears(private val ctx: Context, private val prefs: Prefs, private val liste
         if (prefs.offlineAsr) putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
     }
 
-    /** El reconocedor de Google suele pitar cada vez que empieza: se silencia multimedia mientras escucha. */
+    /**
+     * El reconocedor de Google suele pitar cada vez que empieza a escuchar. Para no oirlo se
+     * silencia multimedia, pero SOLO si no hay otra app sonando: asi no le quita el sonido
+     * a YouTube, Spotify, etc.
+     */
+    private fun syncMute() {
+        val othersPlaying = try { am.isMusicActive } catch (_: Exception) { false }
+        if (weMuted && (othersPlaying || !prefs.muteBeep)) unmute()
+        else if (!weMuted && !othersPlaying) mute()
+    }
+
     private fun mute() {
         if (!prefs.muteBeep || weMuted) return
         try {

@@ -51,6 +51,7 @@ class RikaService : Service(), Ears.Listener {
     private lateinit var ears: Ears
     private lateinit var voice: Voice
     private lateinit var brain: Brain
+    private lateinit var launcher: AppLauncher
     private var wakeLock: PowerManager.WakeLock? = null
     private var foreground = false
     private var mode = Mode.LISTENING
@@ -68,6 +69,7 @@ class RikaService : Service(), Ears.Listener {
         Ears.restoreVolume(this, prefs)
         voice = Voice(this, prefs)
         brain = Brain(prefs)
+        launcher = AppLauncher(this)
         ears = Ears(this, prefs, this)
         createChannel()
         wakeLock = getSystemService(PowerManager::class.java)
@@ -85,7 +87,7 @@ class RikaService : Service(), Ears.Listener {
         if (!goForeground()) return START_NOT_STICKY
         when (action) {
             ACTION_ASK -> listenForQuestion()
-            ACTION_TYPE -> intent.getStringExtra(EXTRA_TEXT)?.takeIf { it.isNotBlank() }?.let { answer(it.trim()) }
+            ACTION_TYPE -> intent.getStringExtra(EXTRA_TEXT)?.takeIf { it.isNotBlank() }?.let { handleCommand(it.trim()) }
             ACTION_SAY -> intent.getStringExtra(EXTRA_TEXT)?.takeIf { it.isNotBlank() }?.let { say(it) }
             ACTION_HUSH -> hush()
             ACTION_RELOAD -> { ears.reload(); if (mode == Mode.LISTENING) ears.resume() }
@@ -156,7 +158,38 @@ class RikaService : Service(), Ears.Listener {
                 attentionUntil = 0
                 setStatus(IDLE)
             }
-            else -> answer(q)
+            else -> {
+                val app = AppMatch.parseOpen(q)
+                if (app != null) openApp(app, q) else answer(q)
+            }
+        }
+    }
+
+    /** "Rika, abre YouTube". */
+    private fun openApp(target: String, question: String) {
+        val id = ++turn
+        voice.stop()
+        main.removeCallbacks(resumeRunnable)
+        mode = Mode.THINKING
+        ears.pause()
+        Chime.play(rising = true)
+        RikaState.add("Tú: $question")
+        setStatus("Buscando $target…")
+        worker.execute {
+            val found = try { launcher.find(target) } catch (_: Exception) { null }
+            main.post {
+                if (id != turn || closed) return@post
+                val reply = if (found == null) {
+                    "[empathetic] Mmm, no encontré ninguna app que se llame $target en tu celular. ¿Me lo dices otra vez?"
+                } else when (launcher.launch(found)) {
+                    AppLauncher.Result.OPENED -> "[excited] ¡Abriendo ${found.name}!"
+                    AppLauncher.Result.NOTIFIED ->
+                        "[happy] ¡Te dejé ${found.name} en la notificación, tócala para abrirla! " +
+                            "Si me das el permiso de mostrarme sobre otras apps, la abro yo solita."
+                    AppLauncher.Result.FAILED -> "[surprised] ¡Uy! No pude abrir ${found.name}."
+                }
+                say(reply)
+            }
         }
     }
 
