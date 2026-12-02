@@ -1,0 +1,35 @@
+package com.gaby.rika
+
+import android.os.Handler
+import android.os.Looper
+import java.util.concurrent.CopyOnWriteArrayList
+
+/** Estado compartido entre el servicio y la pantalla (mismo proceso). */
+object RikaState {
+    @Volatile var status: String = "Apagada"
+        private set
+    @Volatile var heard: String = ""
+        private set
+
+    private val lines = ArrayDeque<String>()
+    private val listeners = CopyOnWriteArrayList<() -> Unit>()
+    private val main = Handler(Looper.getMainLooper())
+
+    fun log(): List<String> = synchronized(lines) { lines.toList() }
+
+    fun add(line: String) {
+        synchronized(lines) {
+            lines.addLast(line)
+            while (lines.size > 40) lines.removeFirst()
+        }
+        changed()
+    }
+
+    fun setStatus(s: String) { status = s; changed() }
+    fun setHeard(s: String) { heard = s; changed() }
+
+    fun listen(l: () -> Unit) { listeners += l }
+    fun unlisten(l: () -> Unit) { listeners -= l }
+
+    private fun changed() { main.post { listeners.forEach { it() } } }
+}

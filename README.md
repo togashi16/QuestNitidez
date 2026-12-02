@@ -17,3 +17,34 @@ GitHub lo compila solo: pestaña **Actions** → último "Compilar APK" → desc
 4. Elige una resolución y vuelve a abrir el juego.
 
 Los cambios se borran al reiniciar las gafas. Si un juego va a tirones, usa "Nitidez media" o "Fábrica".
+
+---
+
+# Rika ✨ (asistente de voz para el celular)
+
+Está en la carpeta `rika/`. Vive en segundo plano escuchando hasta que la cierras. Le dices **«Rika, ¿qué hora es?»** y te contesta con voz alegre. Solo habla cuando le preguntas algo.
+
+- **Cerebro:** Gemini (`gemini-3.5-flash-lite` por defecto, tiene capa gratis).
+- **Voz:** Fish Audio (`s3-pro`), con emociones como `[excited]`. Si Fish falla, usa la voz del celular para no quedarse muda.
+- **Sabe:** hora, fecha, batería (y si carga), RAM, memoria (almacenamiento), red, modelo del celular, tiempo encendido… y responde cualquier otra pregunta.
+
+## Instalar
+GitHub la compila sola: **Actions** → último "Compilar APK" → descarga **Rika-apk** (zip con `rika-debug.apk`). Cuando esté en `main`, también queda en la rama `apk` como `Rika.apk`.
+
+## Primera vez
+1. Abre Rika y en **Llaves y voz** pega:
+   - Llave de Gemini: https://aistudio.google.com/apikey
+   - Llave de Fish Audio: https://fish.audio/app/api-keys
+   - ID de la voz: abre en fish.audio la voz que te guste (https://fish.audio/app/discovery) y pega su enlace o su código de 32 caracteres.
+2. **Guardar** → **Probar voz**.
+3. **Activar Rika** y acepta micrófono y notificaciones.
+4. **Permitir en segundo plano** (y en Xiaomi/Samsung/Huawei pon su batería en «Sin restricciones»).
+
+Las llaves se guardan solo en el celular; no van en el código.
+
+## Usar
+- «Rika, ¿cuánta RAM tengo libre?» · «¿Cuánta memoria me queda, Rika?» · «Rika» (suena un *ding*) → «¿qué día es hoy?»
+- «Rika, apágate» / «Rika, adiós» la cierra. También el botón **Cerrar** de la notificación o de la app.
+- La notificación tiene **Preguntar** (sin decir su nombre) y **Callar** mientras habla.
+
+Notas: mientras escucha se silencia el volumen multimedia para quitar el pitido del micrófono (se puede desactivar). Escuchar todo el tiempo gasta batería. Si actualizas la app y Android dice que "no se instaló", desinstala la versión anterior primero (tendrás que pegar las llaves otra vez).

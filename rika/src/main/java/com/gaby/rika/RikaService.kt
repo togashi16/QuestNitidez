@@ -1,0 +1,305 @@
+package com.gaby.rika
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.graphics.Color
+import android.graphics.drawable.Icon
+import android.os.Build
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.PowerManager
+import android.os.SystemClock
+import java.util.concurrent.Executors
+
+/**
+ * Rika en segundo plano: escucha sin parar hasta que la cierras (boton "Cerrar" de la
+ * notificacion o de la app, o diciendo "Rika, apagate").
+ * Solo habla cuando le preguntas algo empezando (o terminando) con "Rika".
+ */
+class RikaService : Service(), Ears.Listener {
+
+    companion object {
+        const val ACTION_START = "com.gaby.rika.START"
+        const val ACTION_STOP = "com.gaby.rika.STOP"
+        const val ACTION_ASK = "com.gaby.rika.ASK"     // escucha una pregunta sin decir "Rika"
+        const val ACTION_TYPE = "com.gaby.rika.TYPE"   // pregunta escrita
+        const val ACTION_SAY = "com.gaby.rika.SAY"     // decir un texto (prueba de voz)
+        const val ACTION_HUSH = "com.gaby.rika.HUSH"   // callarse
+        const val ACTION_RELOAD = "com.gaby.rika.RELOAD"
+        const val EXTRA_TEXT = "text"
+
+        private const val CHANNEL = "rika"
+        private const val NOTIF_ID = 7
+        private const val ATTENTION_MS = 9_000L
+        const val IDLE = "Escuchando… di «Rika» y tu pregunta"
+
+        @Volatile var running = false
+            private set
+    }
+
+    private enum class Mode { LISTENING, THINKING, SPEAKING }
+
+    private val main = Handler(Looper.getMainLooper())
+    private val worker = Executors.newSingleThreadExecutor()
+    private lateinit var prefs: Prefs
+    private lateinit var ears: Ears
+    private lateinit var voice: Voice
+    private lateinit var brain: Brain
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var foreground = false
+    private var mode = Mode.LISTENING
+    private var attentionUntil = 0L
+    private var turn = 0
+    private var stopAfterSpeaking = false
+    private var closed = false
+    private val resumeRunnable = Runnable { if (mode == Mode.LISTENING) ears.resume() }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        prefs = Prefs(this)
+        Ears.restoreVolume(this, prefs)
+        voice = Voice(this, prefs)
+        brain = Brain(prefs)
+        ears = Ears(this, prefs, this)
+        createChannel()
+        wakeLock = getSystemService(PowerManager::class.java)
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Rika::escucha")
+            .apply { setReferenceCounted(false); acquire() }
+        running = true
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val action = intent?.action
+        if (action == ACTION_STOP) {
+            shutdown()
+            return START_NOT_STICKY
+        }
+        if (!goForeground()) return START_NOT_STICKY
+        when (action) {
+            ACTION_ASK -> listenForQuestion()
+            ACTION_TYPE -> intent.getStringExtra(EXTRA_TEXT)?.takeIf { it.isNotBlank() }?.let { answer(it.trim()) }
+            ACTION_SAY -> intent.getStringExtra(EXTRA_TEXT)?.takeIf { it.isNotBlank() }?.let { say(it) }
+            ACTION_HUSH -> hush()
+            ACTION_RELOAD -> { ears.reload(); if (mode == Mode.LISTENING) ears.resume() }
+            else -> if (mode == Mode.LISTENING) { setStatus(IDLE); ears.resume() }
+        }
+        return START_STICKY
+    }
+
+    override fun onDestroy() {
+        shutdown()
+        super.onDestroy()
+    }
+
+    // ---------------- Escuchar ----------------
+
+    override fun onHeard(alternatives: List<String>) {
+        if (mode != Mode.LISTENING) return
+        val now = SystemClock.elapsedRealtime()
+        RikaState.setHeard(alternatives.first())
+
+        if (now < attentionUntil) {
+            // Ya dijo "Rika": lo siguiente es la pregunta, sin repetir el nombre.
+            val text = alternatives.first().trim()
+            val q = Wake.find(text)?.command ?: text
+            if (q.isBlank()) {
+                attentionUntil = now + ATTENTION_MS
+                return
+            }
+            attentionUntil = 0
+            handleCommand(q)
+            return
+        }
+
+        val hit = alternatives.firstNotNullOfOrNull { Wake.find(it) } ?: return
+        if (hit.command.isBlank()) listenForQuestion() else handleCommand(hit.command)
+    }
+
+    override fun onPartial(text: String) = RikaState.setHeard(text)
+
+    override fun onEarsProblem(message: String, fatal: Boolean) {
+        RikaState.add("⚠ $message")
+        if (fatal) {
+            setStatus(message)
+            shutdown()
+        }
+    }
+
+    /** Dijo solo "Rika": suena el ding y espera la pregunta unos segundos. */
+    private fun listenForQuestion() {
+        ++turn
+        voice.stop()
+        mode = Mode.LISTENING
+        ears.pause()
+        Chime.play(rising = true)
+        setStatus("¿Sí? Te escucho…")
+        attentionUntil = SystemClock.elapsedRealtime() + ATTENTION_MS
+        main.removeCallbacks(resumeRunnable)
+        main.postDelayed(resumeRunnable, 350)
+        main.postDelayed({
+            if (mode == Mode.LISTENING && SystemClock.elapsedRealtime() >= attentionUntil) setStatus(IDLE)
+        }, ATTENTION_MS + 200)
+    }
+
+    private fun handleCommand(q: String) {
+        when {
+            Wake.isStop(q) -> goodbye()
+            Wake.isNevermind(q) -> {
+                attentionUntil = 0
+                setStatus(IDLE)
+            }
+            else -> answer(q)
+        }
+    }
+
+    // ---------------- Pensar y hablar ----------------
+
+    private fun answer(question: String) {
+        val id = ++turn
+        voice.stop()
+        main.removeCallbacks(resumeRunnable)
+        mode = Mode.THINKING
+        ears.pause()
+        Chime.play(rising = true)
+        RikaState.add("Tú: $question")
+        setStatus("Pensando…")
+        val snapshot = DeviceInfo.snapshot(this)
+        worker.execute {
+            val reply = try {
+                brain.ask(question, snapshot)
+            } catch (e: Brain.BrainError) {
+                RikaState.add("⚠ ${e.message}")
+                DeviceInfo.localAnswer(this, question) ?: e.spoken
+            } catch (e: Exception) {
+                RikaState.add("⚠ ${e.javaClass.simpleName}: ${e.message}")
+                DeviceInfo.localAnswer(this, question) ?: "[surprised] ¡Uy! Algo falló al pensar. Inténtalo otra vez."
+            }
+            main.post { if (id == turn && !closed) say(reply) }
+        }
+    }
+
+    private fun say(text: String) {
+        val id = ++turn
+        main.removeCallbacks(resumeRunnable)
+        mode = Mode.SPEAKING
+        ears.pause()
+        RikaState.add("Rika: ${SpeechText.stripTags(SpeechText.clean(text))}")
+        setStatus("Hablando…")
+        voice.speak(text) { err ->
+            main.post {
+                if (err != null) RikaState.add("⚠ Voz de Fish Audio: $err (usé la voz del celular)")
+                if (id != turn || closed) return@post
+                if (stopAfterSpeaking) {
+                    shutdown()
+                    return@post
+                }
+                mode = Mode.LISTENING
+                setStatus(IDLE)
+                ears.resume()
+            }
+        }
+    }
+
+    private fun hush() {
+        ++turn
+        voice.stop()
+        stopAfterSpeaking = false
+        mode = Mode.LISTENING
+        setStatus(IDLE)
+        ears.resume()
+    }
+
+    private fun goodbye() {
+        stopAfterSpeaking = true
+        say("[happy] ¡Va! Me voy a descansar. Cuando me necesites, ábreme otra vez. ¡Bye!")
+    }
+
+    private fun shutdown() {
+        if (closed) return
+        closed = true
+        running = false
+        ++turn
+        main.removeCallbacksAndMessages(null)
+        try { ears.destroy() } catch (_: Exception) {}
+        try { voice.release() } catch (_: Exception) {}
+        worker.shutdownNow()
+        try { wakeLock?.release() } catch (_: Exception) {}
+        RikaState.setStatus("Apagada")
+        RikaState.setHeard("")
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
+    // ---------------- Notificacion ----------------
+
+    private fun goForeground(): Boolean {
+        if (foreground) return true
+        return try {
+            val n = notification(IDLE)
+            if (Build.VERSION.SDK_INT >= 30) {
+                startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+            } else {
+                startForeground(NOTIF_ID, n)
+            }
+            foreground = true
+            true
+        } catch (e: Exception) {
+            RikaState.add("⚠ Android no dejó encender a Rika en segundo plano. Ábrela desde su app. (${e.message})")
+            shutdown()
+            false
+        }
+    }
+
+    private fun setStatus(text: String) {
+        RikaState.setStatus(text)
+        if (foreground && !closed) {
+            try { getSystemService(NotificationManager::class.java).notify(NOTIF_ID, notification(text)) } catch (_: Exception) {}
+        }
+    }
+
+    private fun createChannel() {
+        val ch = NotificationChannel(CHANNEL, "Rika escuchando", NotificationManager.IMPORTANCE_LOW).apply {
+            description = "Aviso fijo mientras Rika está activa"
+            setShowBadge(false)
+        }
+        getSystemService(NotificationManager::class.java).createNotificationChannel(ch)
+    }
+
+    private fun servicePending(action: String, code: Int) = PendingIntent.getService(
+        this, code, Intent(this, RikaService::class.java).setAction(action),
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+    )
+
+    private fun action(title: String, action: String, code: Int) =
+        Notification.Action.Builder(Icon.createWithResource(this, R.drawable.ic_rika), title, servicePending(action, code)).build()
+
+    private fun notification(text: String): Notification {
+        val open = PendingIntent.getActivity(
+            this, 0, Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val b = Notification.Builder(this, CHANNEL)
+            .setSmallIcon(R.drawable.ic_rika)
+            .setColor(Color.parseColor("#FF5FA8"))
+            .setContentTitle("Rika está contigo ✨")
+            .setContentText(text)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setShowWhen(false)
+            .setCategory(Notification.CATEGORY_SERVICE)
+            .setContentIntent(open)
+        if (mode == Mode.SPEAKING) b.addAction(action("Callar", ACTION_HUSH, 3))
+        else b.addAction(action("Preguntar", ACTION_ASK, 1))
+        b.addAction(action("Cerrar", ACTION_STOP, 2))
+        if (Build.VERSION.SDK_INT >= 31) b.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
+        return b.build()
+    }
+}

@@ -1,0 +1,408 @@
+package com.gaby.rika
+
+import android.Manifest
+import android.app.Activity
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.res.ColorStateList
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.PowerManager
+import android.provider.Settings
+import android.text.InputType
+import android.text.method.LinkMovementMethod
+import android.view.Gravity
+import android.view.View
+import android.view.inputmethod.EditorInfo
+import android.widget.Button
+import android.widget.CheckBox
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
+
+/** Pantalla de Rika: encenderla/cerrarla, escribirle, y poner las llaves de Gemini y Fish Audio. */
+class MainActivity : Activity() {
+
+    private lateinit var prefs: Prefs
+    private lateinit var statusView: TextView
+    private lateinit var heardView: TextView
+    private lateinit var logView: TextView
+    private lateinit var toggle: Button
+    private lateinit var askBtn: Button
+    private lateinit var questionInput: EditText
+    private lateinit var geminiKey: EditText
+    private lateinit var geminiModel: EditText
+    private lateinit var fishKey: EditText
+    private lateinit var fishVoice: EditText
+    private lateinit var fishModel: EditText
+    private lateinit var webSearch: CheckBox
+    private lateinit var muteBeep: CheckBox
+    private lateinit var offlineAsr: CheckBox
+    private var testVoice: Voice? = null
+    private var afterPermission: (() -> Unit)? = null
+    private val onState: () -> Unit = { refresh() }
+
+    // Colores
+    private val bg = Color.parseColor("#1B1022")
+    private val card = Color.parseColor("#2B1A35")
+    private val accent = Color.parseColor("#FF6FB5")
+    private val accent2 = Color.parseColor("#FFD166")
+    private val fg = Color.parseColor("#F6EEF9")
+    private val muted = Color.parseColor("#B9A6C6")
+    private val field = Color.parseColor("#22152B")
+
+    private val testText =
+        "[excited] ¡Hola, hola! Soy Rika, tu asistente. Cuando me necesites, solo di mi nombre y pregúntame lo que quieras."
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        prefs = Prefs(this)
+        if (!RikaService.running) Ears.restoreVolume(this, prefs)
+        window.statusBarColor = bg
+        setContentView(buildUi())
+        loadSettings()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        RikaState.listen(onState)
+        refresh()
+    }
+
+    override fun onPause() {
+        RikaState.unlisten(onState)
+        saveSettings(notifyService = false)
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        testVoice?.release()
+        super.onDestroy()
+    }
+
+    // ---------------- Acciones ----------------
+
+    private fun toggleRika() {
+        if (RikaService.running) {
+            stopService(Intent(this, RikaService::class.java))
+            RikaState.setStatus("Apagada")
+            refresh()
+        } else {
+            send(RikaService.ACTION_START)
+        }
+    }
+
+    private fun send(action: String, text: String? = null) {
+        saveSettings(notifyService = false)
+        withPermissions {
+            val i = Intent(this, RikaService::class.java).setAction(action)
+            text?.let { i.putExtra(RikaService.EXTRA_TEXT, it) }
+            try {
+                if (RikaService.running) startService(i) else startForegroundService(i)
+            } catch (e: Exception) {
+                toast("No pude encender a Rika: ${e.message}")
+            }
+            main { refresh() }
+        }
+    }
+
+    private fun sendTyped() {
+        val q = questionInput.text.toString().trim()
+        if (q.isEmpty()) return
+        questionInput.setText("")
+        send(RikaService.ACTION_TYPE, q)
+    }
+
+    private fun testVoice() {
+        saveSettings(notifyService = false)
+        if (RikaService.running) {
+            send(RikaService.ACTION_SAY, testText)
+            return
+        }
+        val v = testVoice ?: Voice(this, prefs).also { testVoice = it }
+        RikaState.add("Probando la voz…")
+        v.speak(testText) { err ->
+            RikaState.add(if (err != null) "⚠ Voz de Fish Audio: $err (usé la voz del celular)" else "✔ ¡La voz de Fish Audio funciona!")
+        }
+    }
+
+    private fun batteryOptimization() {
+        val pm = getSystemService(PowerManager::class.java)
+        if (pm.isIgnoringBatteryOptimizations(packageName)) {
+            toast("¡Listo! Android ya no duerme a Rika.")
+            return
+        }
+        try {
+            startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
+        } catch (e: Exception) {
+            try { startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) } catch (_: Exception) {}
+        }
+    }
+
+    private fun withPermissions(then: () -> Unit) {
+        val need = mutableListOf<String>()
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            need += Manifest.permission.RECORD_AUDIO
+        }
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) need += Manifest.permission.POST_NOTIFICATIONS
+        if (need.isEmpty()) then() else {
+            afterPermission = then
+            requestPermissions(need.toTypedArray(), 1)
+        }
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        val then = afterPermission
+        afterPermission = null
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            then?.invoke()
+        } else {
+            toast("Rika necesita el micrófono para escucharte 🎤")
+        }
+    }
+
+    // ---------------- Ajustes ----------------
+
+    private fun loadSettings() {
+        geminiKey.setText(prefs.geminiKey)
+        geminiModel.setText(prefs.geminiModel)
+        fishKey.setText(prefs.fishKey)
+        fishVoice.setText(prefs.fishVoice)
+        fishModel.setText(prefs.fishModel)
+        webSearch.isChecked = prefs.webSearch
+        muteBeep.isChecked = prefs.muteBeep
+        offlineAsr.isChecked = prefs.offlineAsr
+    }
+
+    private fun saveSettings(notifyService: Boolean) {
+        if (!::geminiKey.isInitialized) return
+        val earsChanged = prefs.muteBeep != muteBeep.isChecked || prefs.offlineAsr != offlineAsr.isChecked
+        prefs.geminiKey = geminiKey.text.toString()
+        prefs.geminiModel = geminiModel.text.toString()
+        prefs.fishKey = fishKey.text.toString()
+        prefs.fishVoice = fishVoice.text.toString()
+        prefs.fishModel = fishModel.text.toString()
+        prefs.webSearch = webSearch.isChecked
+        prefs.muteBeep = muteBeep.isChecked
+        prefs.offlineAsr = offlineAsr.isChecked
+        if (fishVoice.text.toString() != prefs.fishVoice) fishVoice.setText(prefs.fishVoice)
+        if (notifyService && earsChanged && RikaService.running) {
+            startService(Intent(this, RikaService::class.java).setAction(RikaService.ACTION_RELOAD))
+        }
+    }
+
+    private fun refresh() {
+        val on = RikaService.running
+        statusView.text = if (on) "● ${RikaState.status}" else "○ Apagada"
+        statusView.setTextColor(if (on) accent2 else muted)
+        toggle.text = if (on) "Cerrar Rika" else "Activar Rika"
+        askBtn.isEnabled = on
+        askBtn.alpha = if (on) 1f else 0.4f
+        val h = RikaState.heard
+        heardView.text = if (on && h.isNotBlank()) "Oí: «$h»" else ""
+        heardView.visibility = if (heardView.text.isEmpty()) View.GONE else View.VISIBLE
+        val lines = RikaState.log().takeLast(14)
+        logView.text = if (lines.isEmpty()) "Aquí verás lo que le preguntes y lo que te responde." else lines.joinToString("\n\n")
+    }
+
+    // ---------------- UI ----------------
+
+    private fun buildUi(): View {
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(24), dp(20), dp(32))
+            setBackgroundColor(bg)
+        }
+
+        root.addView(label("Rika ✨", 32f, accent, bold = true))
+        root.addView(label("Tu asistente alegre. Di «Rika» y pregúntale la hora, tu RAM, tu memoria… ¡o lo que quieras!", 15f, muted).apply {
+            setPadding(0, dp(4), 0, dp(12))
+        })
+
+        // Estado
+        val status = card()
+        statusView = label("○ Apagada", 17f, muted, bold = true)
+        status.addView(statusView)
+        heardView = label("", 14f, muted).apply { setPadding(0, dp(6), 0, 0) }
+        status.addView(heardView)
+        val row = row().apply { setPadding(0, dp(12), 0, 0) }
+        toggle = button("Activar Rika", filled = true) { toggleRika() }
+        askBtn = button("🎤 Preguntar") { send(RikaService.ACTION_ASK) }
+        row.addView(toggle, weighted())
+        row.addView(askBtn, weighted())
+        status.addView(row)
+        root.addView(status)
+
+        // Escribirle
+        val write = card()
+        write.addView(section("Escríbele (te responde con voz)"))
+        val wrow = row()
+        questionInput = input("¿Cuánta RAM tengo libre?").apply {
+            imeOptions = EditorInfo.IME_ACTION_SEND
+            setOnEditorActionListener { _, id, _ -> if (id == EditorInfo.IME_ACTION_SEND) { sendTyped(); true } else false }
+        }
+        wrow.addView(questionInput, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        wrow.addView(button("Enviar") { sendTyped() }, LinearLayout.LayoutParams(dp(96), dp(52)).apply { marginStart = dp(8) })
+        write.addView(wrow)
+        root.addView(write)
+
+        // Conversacion
+        val conv = card()
+        conv.addView(section("Conversación"))
+        logView = label("", 14f, fg)
+        conv.addView(logView)
+        root.addView(conv)
+
+        // Llaves
+        val keys = card()
+        keys.addView(section("Cerebro: Gemini"))
+        keys.addView(hint("Llave (API key) de Google AI Studio: aistudio.google.com/apikey"))
+        geminiKey = secret("AIza…")
+        keys.addView(geminiKey)
+        keys.addView(hint("Modelo (déjalo así si no sabes): ${Prefs.DEFAULT_GEMINI_MODEL}"))
+        geminiModel = input(Prefs.DEFAULT_GEMINI_MODEL)
+        keys.addView(geminiModel)
+        webSearch = check("Buscar en Google para preguntas de actualidad (requiere Gemini de pago)")
+        keys.addView(webSearch)
+
+        keys.addView(section("Voz: Fish Audio"))
+        keys.addView(hint("Llave (API key): fish.audio/app/api-keys"))
+        fishKey = secret("Llave de Fish Audio")
+        keys.addView(fishKey)
+        keys.addView(hint("ID de la voz: abre la voz que te guste en fish.audio y pega aquí su enlace o su código (32 letras y números)."))
+        fishVoice = input("Enlace o ID de la voz")
+        keys.addView(fishVoice)
+        keys.addView(hint("Modelo de voz: ${Prefs.DEFAULT_FISH_MODEL} (recomendado) o s2.1-pro"))
+        fishModel = input(Prefs.DEFAULT_FISH_MODEL)
+        keys.addView(fishModel)
+
+        keys.addView(section("Oídos"))
+        muteBeep = check("Quitar el pitido del micrófono (silencia multimedia mientras escucha)")
+        keys.addView(muteBeep)
+        offlineAsr = check("Reconocer la voz sin internet (Android 13+, si tu celular lo tiene)")
+        keys.addView(offlineAsr)
+
+        val show = check("Mostrar llaves").apply {
+            setOnCheckedChangeListener { _, on ->
+                val type = InputType.TYPE_CLASS_TEXT or
+                    if (on) InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD else InputType.TYPE_TEXT_VARIATION_PASSWORD
+                listOf(geminiKey, fishKey).forEach { it.inputType = type; it.typeface = Typeface.MONOSPACE }
+            }
+        }
+        keys.addView(show)
+
+        val krow = row().apply { setPadding(0, dp(10), 0, 0) }
+        krow.addView(button("Guardar", filled = true) { saveSettings(notifyService = true); toast("¡Guardado! 💖") }, weighted())
+        krow.addView(button("Probar voz") { testVoice() }, weighted())
+        keys.addView(krow)
+        keys.addView(hint("Las llaves se guardan solo en este celular."))
+        root.addView(keys)
+
+        // Bateria
+        val bat = card()
+        bat.addView(section("Que no se duerma"))
+        bat.addView(hint("Para que Rika siga escuchando con la pantalla apagada, deja que ignore la optimización de batería. En Xiaomi, Samsung, Huawei, etc. pon también la batería de Rika en «Sin restricciones»."))
+        bat.addView(button("Permitir en segundo plano") { batteryOptimization() }, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, dp(52)
+        ).apply { topMargin = dp(10) })
+        root.addView(bat)
+
+        return ScrollView(this).apply {
+            setBackgroundColor(bg)
+            isFillViewport = true
+            addView(root)
+        }
+    }
+
+    private fun card() = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(dp(16), dp(14), dp(16), dp(16))
+        background = GradientDrawable().apply {
+            cornerRadius = dp(18).toFloat()
+            setColor(card)
+        }
+        layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(12) }
+    }
+
+    private fun label(t: String, size: Float, color: Int, bold: Boolean = false) = TextView(this).apply {
+        text = t
+        textSize = size
+        setTextColor(color)
+        if (bold) typeface = Typeface.DEFAULT_BOLD
+        setLineSpacing(0f, 1.1f)
+    }
+
+    private fun section(t: String) = label(t, 17f, fg, bold = true).apply { setPadding(0, dp(8), 0, dp(6)) }
+
+    private fun hint(t: String) = label(t, 13f, muted).apply {
+        setPadding(0, dp(6), 0, dp(4))
+        movementMethod = LinkMovementMethod.getInstance()
+    }
+
+    private fun row() = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+    }
+
+    private fun weighted() = LinearLayout.LayoutParams(0, dp(56), 1f).apply { setMargins(dp(4), dp(4), dp(4), dp(4)) }
+
+    private fun button(t: String, filled: Boolean = false, onClick: () -> Unit) = Button(this).apply {
+        text = t
+        isAllCaps = false
+        textSize = 16f
+        setTextColor(if (filled) Color.parseColor("#2A0F22") else fg)
+        typeface = Typeface.DEFAULT_BOLD
+        background = GradientDrawable().apply {
+            cornerRadius = dp(16).toFloat()
+            setColor(if (filled) accent else card)
+            setStroke(dp(2), accent)
+        }
+        stateListAnimator = null
+        setOnClickListener { onClick() }
+    }
+
+    private fun input(hintText: String) = EditText(this).apply {
+        hint = hintText
+        setSingleLine()
+        textSize = 15f
+        setTextColor(fg)
+        setHintTextColor(Color.parseColor("#7D6A8A"))
+        setPadding(dp(12), dp(10), dp(12), dp(10))
+        background = GradientDrawable().apply {
+            cornerRadius = dp(12).toFloat()
+            setColor(field)
+            setStroke(dp(1), Color.parseColor("#5A3D6B"))
+        }
+        layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        )
+    }
+
+    private fun secret(hintText: String) = input(hintText).apply {
+        inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        typeface = Typeface.MONOSPACE
+    }
+
+    private fun check(t: String) = CheckBox(this).apply {
+        text = t
+        textSize = 14f
+        setTextColor(fg)
+        buttonTintList = ColorStateList.valueOf(accent)
+        setPadding(dp(4), dp(6), 0, dp(6))
+    }
+
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+    private fun toast(t: String) = Toast.makeText(this, t, Toast.LENGTH_LONG).show()
+    private fun main(block: () -> Unit) = window.decorView.post(block)
+}
