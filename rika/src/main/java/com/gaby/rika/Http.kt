@@ -9,6 +9,21 @@ object Http {
         fun text() = String(body, Charsets.UTF_8)
     }
 
+    fun get(url: String, connectMs: Int = 10_000, readMs: Int = 15_000): Response {
+        val c = URL(url).openConnection() as HttpURLConnection
+        try {
+            c.connectTimeout = connectMs
+            c.readTimeout = readMs
+            c.setRequestProperty("Accept", "application/json")
+            val code = c.responseCode
+            val stream = if (code in 200..299) c.inputStream else c.errorStream
+            val bytes = stream?.use { it.readBytes() } ?: ByteArray(0)
+            return Response(code, bytes, c.contentType)
+        } finally {
+            c.disconnect()
+        }
+    }
+
     fun post(
         url: String,
         headers: Map<String, String>,

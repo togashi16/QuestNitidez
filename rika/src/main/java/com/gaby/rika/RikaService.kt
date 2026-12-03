@@ -55,6 +55,7 @@ class RikaService : Service(), Ears.Listener {
     private lateinit var voice: Voice
     private lateinit var brain: Brain
     private lateinit var launcher: AppLauncher
+    private lateinit var weather: Weather
     private var wakeLock: PowerManager.WakeLock? = null
     private var foreground = false
     private var mode = Mode.LISTENING
@@ -73,6 +74,7 @@ class RikaService : Service(), Ears.Listener {
         voice = Voice(this, prefs)
         brain = Brain(prefs)
         launcher = AppLauncher(this)
+        weather = Weather(prefs)
         ears = Ears(this, prefs, this)
         createChannel()
         wakeLock = getSystemService(PowerManager::class.java)
@@ -282,15 +284,26 @@ class RikaService : Service(), Ears.Listener {
         RikaState.add("Tú: $question")
         setStatus("Pensando…")
         val snapshot = DeviceInfo.snapshot(this)
+        val askWeather = Weather.isQuestion(question)
+        if (askWeather) setStatus("Viendo el clima…")
         worker.execute {
+            // Clima: si preguntas por el, o si fue lo ultimo que preguntaste ("¿y mañana?").
+            val wx = if (askWeather) weather.forQuestion(question) else weather.recent()
+            if (askWeather && wx == null) RikaState.add("⚠ No pude consultar el clima (¿sin internet o sin ciudad?)")
+            val context = when {
+                wx != null -> "$snapshot\n\n${wx.block}"
+                askWeather -> "$snapshot\n\n(No se pudo consultar el clima ahora: sin internet o sin ubicación. Pide revisar la conexión o escribir la ciudad en la app.)"
+                else -> snapshot
+            }
             val reply = try {
-                brain.ask(question, snapshot)
+                brain.ask(question, context)
             } catch (e: Brain.BrainError) {
                 RikaState.add("⚠ ${e.message}")
-                DeviceInfo.localAnswer(this, question) ?: e.spoken
+                (if (askWeather) wx?.short else null) ?: DeviceInfo.localAnswer(this, question) ?: e.spoken
             } catch (e: Exception) {
                 RikaState.add("⚠ ${e.javaClass.simpleName}: ${e.message}")
-                DeviceInfo.localAnswer(this, question) ?: "[surprised] ¡Uy! Algo falló al pensar. Inténtalo otra vez."
+                (if (askWeather) wx?.short else null) ?: DeviceInfo.localAnswer(this, question)
+                    ?: "[surprised] ¡Uy! Algo falló al pensar. Inténtalo otra vez."
             }
             main.post { if (id == turn && !closed) say(reply) }
         }

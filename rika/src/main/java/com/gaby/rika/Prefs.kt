@@ -40,6 +40,25 @@ class Prefs(ctx: Context) {
         get() = sp.getBoolean("offline_asr", false)
         set(v) = sp.edit().putBoolean("offline_asr", v).apply()
 
+    /** Ciudad escrita para el clima ("Guadalajara, México"). */
+    var weatherCity: String
+        get() = str("weather_city", "")
+        set(v) = put("weather_city", v.trim())
+
+    /** Lugar del clima ya ubicado (por GPS o por la ciudad escrita). */
+    var weatherPlace: Weather.Place?
+        get() {
+            val n = sp.getString("wx_name", null) ?: return null
+            if (!sp.contains("wx_lat") || !sp.contains("wx_lon")) return null
+            return Weather.Place(n, sp.getFloat("wx_lat", 0f).toDouble(), sp.getFloat("wx_lon", 0f).toDouble())
+        }
+        set(v) {
+            val e = sp.edit()
+            if (v == null) e.remove("wx_name").remove("wx_lat").remove("wx_lon")
+            else e.putString("wx_name", v.name).putFloat("wx_lat", v.lat.toFloat()).putFloat("wx_lon", v.lon.toFloat())
+            e.apply()
+        }
+
     /** Rika silencio multimedia (para quitar el pitido) y aun no lo devuelve. */
     var mutedByRika: Boolean
         get() = sp.getBoolean("muted_by_rika", false)

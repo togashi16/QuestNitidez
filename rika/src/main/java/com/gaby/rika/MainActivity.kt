@@ -25,6 +25,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import java.util.concurrent.Executors
 
 /** Pantalla de Rika: encenderla/cerrarla, escribirle, y poner las llaves de Gemini y Fish Audio. */
 class MainActivity : Activity() {
@@ -46,6 +47,9 @@ class MainActivity : Activity() {
     private lateinit var offlineAsr: CheckBox
     private lateinit var appsStatus: TextView
     private lateinit var closeStatus: TextView
+    private lateinit var cityInput: EditText
+    private lateinit var weatherStatus: TextView
+    private val io = Executors.newSingleThreadExecutor()
     private var testVoice: Voice? = null
     private var afterPermission: (() -> Unit)? = null
     private val onState: () -> Unit = { refresh() }
@@ -86,6 +90,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        io.shutdown()
         testVoice?.release()
         super.onDestroy()
     }
@@ -178,6 +183,65 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun saveCity() {
+        val city = cityInput.text.toString().trim()
+        prefs.weatherCity = city
+        prefs.weatherPlace = null
+        if (city.isEmpty()) {
+            refreshWeather()
+            toast("Usaré la zona horaria de tu celular para el clima.")
+            return
+        }
+        weatherStatus.text = "Buscando $city…"
+        io.execute {
+            val p = Weather(prefs).geocode(city)
+            runOnUiThread {
+                if (p != null) {
+                    prefs.weatherPlace = p
+                    toast("¡Listo! Clima de: ${p.name} ☀️")
+                } else {
+                    toast("No encontré «$city». Revisa el internet o prueba otro nombre.")
+                }
+                refreshWeather()
+            }
+        }
+    }
+
+    private fun useMyLocation() {
+        if (checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION), REQ_LOCATION)
+            return
+        }
+        weatherStatus.text = "Buscando dónde estás…"
+        WhereAmI.locate(this) { loc ->
+            if (loc == null) {
+                toast("No pude saber dónde estás. Activa la ubicación o escribe tu ciudad.")
+                refreshWeather()
+                return@locate
+            }
+            io.execute {
+                val name = WhereAmI.placeName(this, loc.latitude, loc.longitude) ?: "tu ubicación"
+                runOnUiThread {
+                    prefs.weatherPlace = Weather.Place(name, loc.latitude, loc.longitude)
+                    prefs.weatherCity = ""
+                    cityInput.setText("")
+                    toast("¡Listo! Clima de: $name ☀️")
+                    refreshWeather()
+                }
+            }
+        }
+    }
+
+    private fun refreshWeather() {
+        val p = prefs.weatherPlace
+        weatherStatus.text = when {
+            p != null -> "Clima de: ${p.name}"
+            prefs.weatherCity.isNotBlank() -> "Clima de: ${prefs.weatherCity}"
+            else -> Weather.timezoneCity()?.let { "Clima de: $it (por la zona horaria de tu celular)" }
+                ?: "Escribe tu ciudad para el clima."
+        }
+    }
+
     private fun withPermissions(then: () -> Unit) {
         val need = mutableListOf<String>()
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
@@ -194,6 +258,11 @@ class MainActivity : Activity() {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQ_LOCATION) {
+            if (checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED) useMyLocation()
+            else toast("Sin permiso de ubicación. Puedes escribir tu ciudad.")
+            return
+        }
         val then = afterPermission
         afterPermission = null
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
@@ -214,6 +283,8 @@ class MainActivity : Activity() {
         webSearch.isChecked = prefs.webSearch
         muteBeep.isChecked = prefs.muteBeep
         offlineAsr.isChecked = prefs.offlineAsr
+        cityInput.setText(prefs.weatherCity)
+        refreshWeather()
     }
 
     private fun saveSettings(notifyService: Boolean) {
@@ -358,6 +429,20 @@ class MainActivity : Activity() {
         ).apply { topMargin = dp(10) })
         root.addView(apps)
 
+        // Clima
+        val wx = card()
+        wx.addView(section("Clima"))
+        wx.addView(hint("Pregúntale «Rika, ¿qué clima hace?», «¿va a llover mañana?», «¿necesito paraguas?», «¿cómo está el clima en Madrid?». Usa Open-Meteo: es gratis y no necesita llave."))
+        weatherStatus = label("", 14f, accent2, bold = true).apply { setPadding(0, dp(6), 0, dp(6)) }
+        wx.addView(weatherStatus)
+        cityInput = input("Tu ciudad (ej. Guadalajara, México)")
+        wx.addView(cityInput)
+        val wrow2 = row().apply { setPadding(0, dp(10), 0, 0) }
+        wrow2.addView(button("Guardar ciudad", filled = true) { saveCity() }, weighted())
+        wrow2.addView(button("📍 Mi ubicación") { useMyLocation() }, weighted())
+        wx.addView(wrow2)
+        root.addView(wx)
+
         // Cerrar apps
         val close = card()
         close.addView(section("Cerrar apps con la voz"))
@@ -476,5 +561,6 @@ class MainActivity : Activity() {
         /** La pantalla de Rika esta a la vista (entonces puede abrir apps sin permiso extra). */
         @Volatile var visible = false
             private set
+        private const val REQ_LOCATION = 2
     }
 }

@@ -26,7 +26,7 @@ Está en la carpeta `rika/`. Vive en segundo plano escuchando hasta que la cierr
 
 - **Cerebro:** Gemini (`gemini-3.5-flash-lite` por defecto, tiene capa gratis).
 - **Voz:** Fish Audio (`s3-pro`), con emociones como `[excited]`. Si Fish falla, usa la voz del celular para no quedarse muda.
-- **Sabe:** hora, fecha, batería (y si carga), RAM, memoria (almacenamiento), red, modelo del celular, tiempo encendido… y responde cualquier otra pregunta.
+- **Sabe:** hora, fecha, batería (y si carga), RAM, memoria (almacenamiento), red, modelo del celular, tiempo encendido, el clima… y responde cualquier otra pregunta.
 
 ## Instalar
 GitHub la compila sola: **Actions** → último "Compilar APK" → descarga **Rika-apk** (zip con `rika-debug.apk`). Cuando esté en `main`, también queda en la rama `apk` como `Rika.apk`.
@@ -48,5 +48,6 @@ Las llaves se guardan solo en el celular; no van en el código.
 - La notificación tiene **Preguntar** (sin decir su nombre) y **Callar** mientras habla.
 - **Abrir apps:** «Rika, abre YouTube», «Rika, ábreme el WhatsApp», «Rika, abre la cámara». Entiende cómo suelen salir los nombres al dictarlos («wasap», «yutub», «insta»…). Para que las abra estando en segundo plano, toca **Permitir abrir apps** y activa «Mostrar sobre otras apps» (en Xiaomi también «Mostrar ventanas emergentes en segundo plano»). Sin ese permiso te deja una notificación para tocarla.
 - **Cerrar apps:** «Rika, cierra YouTube», «Rika, cierra la app» (la que tienes en pantalla), «Rika, cierra todo». Android no deja que una app cierre otras, así que Rika toca «Forzar detención» por ti usando un servicio de accesibilidad: actívalo en la app con **Activar en Accesibilidad** (si sale «Configuración restringida»: **Info de Rika** → ⋮ → «Permitir configuración restringida»). Ojo: si fuerzas la detención de WhatsApp y similares, no llegan sus mensajes hasta volver a abrirla.
+- **Clima:** «Rika, ¿qué clima hace?», «¿va a llover mañana?», «¿necesito paraguas?», «¿cuántos grados hace en Madrid?». Da temperatura, sensación, lluvia, viento, humedad, índice UV, amanecer/anochecer y el pronóstico de 3 días. Usa [Open-Meteo](https://open-meteo.com) (gratis, sin llave). Por defecto toma tu ciudad de la zona horaria del celular; para que sea exacta, en la tarjeta **Clima** escribe tu ciudad y toca **Guardar ciudad**, o toca **📍 Mi ubicación** (pide la ubicación aproximada una sola vez, no te rastrea).
 
 Notas: mientras escucha se silencia el volumen multimedia para quitar el pitido del micrófono, pero solo si no hay otra app sonando (se puede desactivar). Escuchar todo el tiempo gasta batería. Si actualizas la app y Android dice que "no se instaló", desinstala la versión anterior primero (tendrás que pegar las llaves otra vez).
