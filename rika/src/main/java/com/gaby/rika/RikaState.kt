@@ -11,6 +11,12 @@ object RikaState {
     @Volatile var heard: String = ""
         private set
 
+    /** Nivel del microfono 0..1 (para la barrita de la app). */
+    @Volatile var level: Float = 0f
+        private set
+    private val levelListeners = CopyOnWriteArrayList<(Float) -> Unit>()
+    @Volatile private var levelPosted = false
+
     private val lines = ArrayDeque<String>()
     private val listeners = CopyOnWriteArrayList<() -> Unit>()
     private val main = Handler(Looper.getMainLooper())
@@ -30,6 +36,19 @@ object RikaState {
 
     fun listen(l: () -> Unit) { listeners += l }
     fun unlisten(l: () -> Unit) { listeners -= l }
+
+    fun setLevel(v: Float) {
+        level = v
+        if (levelListeners.isEmpty() || levelPosted) return
+        levelPosted = true
+        main.postDelayed({
+            levelPosted = false
+            levelListeners.forEach { it(level) }
+        }, 80)
+    }
+
+    fun listenLevel(l: (Float) -> Unit) { levelListeners += l }
+    fun unlistenLevel(l: (Float) -> Unit) { levelListeners -= l }
 
     private fun changed() { main.post { listeners.forEach { it() } } }
 }

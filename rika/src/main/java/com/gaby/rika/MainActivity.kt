@@ -2,6 +2,7 @@ package com.gaby.rika
 
 import android.Manifest
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
@@ -22,9 +23,12 @@ import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.ScrollView
+import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
+import java.util.Locale
 import java.util.concurrent.Executors
 
 /** Pantalla de Rika: encenderla/cerrarla, escribirle, y poner las llaves de Gemini y Fish Audio. */
@@ -49,6 +53,15 @@ class MainActivity : Activity() {
     private lateinit var closeStatus: TextView
     private lateinit var cityInput: EditText
     private lateinit var weatherStatus: TextView
+    private lateinit var levelBar: ProgressBar
+    private lateinit var volLabel: TextView
+    private lateinit var volBar: SeekBar
+    private lateinit var boostLabel: TextView
+    private lateinit var boostBar: SeekBar
+    private lateinit var micLabel: TextView
+    private lateinit var gainLabel: TextView
+    private lateinit var gainBar: SeekBar
+    private val onLevel: (Float) -> Unit = { levelBar.progress = (it * 100).toInt() }
     private val io = Executors.newSingleThreadExecutor()
     private var testVoice: Voice? = null
     private var afterPermission: (() -> Unit)? = null
@@ -79,12 +92,15 @@ class MainActivity : Activity() {
         super.onResume()
         visible = true
         RikaState.listen(onState)
+        RikaState.listenLevel(onLevel)
         refresh()
+        showSound(syncBars = true)
     }
 
     override fun onPause() {
         visible = false
         RikaState.unlisten(onState)
+        RikaState.unlistenLevel(onLevel)
         saveSettings(notifyService = false)
         super.onPause()
     }
@@ -181,6 +197,58 @@ class MainActivity : Activity() {
             toast("Toca ⋮ (arriba a la derecha) → «Permitir configuración restringida».")
         } catch (_: Exception) {
         }
+    }
+
+    // ---------------- Volumen y microfono ----------------
+
+    private fun showSound(syncBars: Boolean = false) {
+        if (syncBars) {
+            volBar.progress = prefs.voiceVolume
+            boostBar.progress = prefs.voiceBoost
+            gainBar.progress = prefs.micGain - 10
+        }
+        volLabel.text = "Volumen de su voz: " +
+            if (prefs.voiceVolume == 0) "como esté el celular" else "${prefs.voiceVolume} %"
+        boostLabel.text = "Refuerzo extra: " + if (prefs.voiceBoost == 0) "sin refuerzo" else "+${prefs.voiceBoost} dB"
+        micLabel.text = "Micrófono: ${Mic.nameOf(this, prefs.micDevice)}"
+        gainLabel.text = if (Mic.canBoost()) {
+            "Sensibilidad: ×" + String.format(Locale("es"), "%.1f", prefs.micGain / 10f) +
+                if (prefs.micGain == 10) " (normal)" else ""
+        } else {
+            "Sensibilidad: necesita Android 13 o más nuevo"
+        }
+        gainBar.isEnabled = Mic.canBoost()
+        gainBar.alpha = if (Mic.canBoost()) 1f else 0.4f
+    }
+
+    private fun reloadEars() {
+        if (RikaService.running) {
+            startService(Intent(this, RikaService::class.java).setAction(RikaService.ACTION_RELOAD))
+        }
+    }
+
+    private fun pickMic() {
+        val list = Mic.choices(this)
+        val names = (listOf("Automático (el que elija Android)") + list.map { it.name }).toTypedArray()
+        val keys = listOf("") + list.map { it.key }
+        val checked = keys.indexOf(prefs.micDevice).coerceAtLeast(0)
+        AlertDialog.Builder(this)
+            .setTitle("¿Qué micrófono uso?")
+            .setSingleChoiceItems(names, checked) { d, which ->
+                d.dismiss()
+                prefs.micDevice = keys[which]
+                showSound()
+                reloadEars()
+                val chosen = list.getOrNull(which - 1)
+                when {
+                    chosen?.bluetooth == true ->
+                        toast("Con micrófono Bluetooth, la música en esos audífonos se oye como llamada mientras Rika escucha.")
+                    chosen != null && !Mic.canBoost() ->
+                        toast("En tu versión de Android, Rika usa ese micrófono cuando Android lo elige (al conectarlo).")
+                }
+            }
+            .setNegativeButton("Cancelar", null)
+            .show()
     }
 
     private fun saveCity() {
@@ -345,6 +413,15 @@ class MainActivity : Activity() {
         status.addView(statusView)
         heardView = label("", 14f, muted).apply { setPadding(0, dp(6), 0, 0) }
         status.addView(heardView)
+        val lrow = row().apply { setPadding(0, dp(8), 0, 0) }
+        lrow.addView(label("🎤", 14f, muted))
+        levelBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            progressTintList = ColorStateList.valueOf(accent)
+            progressBackgroundTintList = ColorStateList.valueOf(field)
+        }
+        lrow.addView(levelBar, LinearLayout.LayoutParams(0, dp(10), 1f).apply { marginStart = dp(8) })
+        status.addView(lrow)
         val row = row().apply { setPadding(0, dp(12), 0, 0) }
         toggle = button("Activar Rika", filled = true) { toggleRika() }
         askBtn = button("🎤 Preguntar") { send(RikaService.ACTION_ASK) }
@@ -357,7 +434,7 @@ class MainActivity : Activity() {
         val write = card()
         write.addView(section("Escríbele (te responde con voz)"))
         val wrow = row()
-        questionInput = input("¿Cuánta RAM tengo libre? · abre YouTube").apply {
+        questionInput = input("¿Cuánta RAM tengo? · reproduce Despacito en YouTube").apply {
             imeOptions = EditorInfo.IME_ACTION_SEND
             setOnEditorActionListener { _, id, _ -> if (id == EditorInfo.IME_ACTION_SEND) { sendTyped(); true } else false }
         }
@@ -372,6 +449,31 @@ class MainActivity : Activity() {
         logView = label("", 14f, fg)
         conv.addView(logView)
         root.addView(conv)
+
+        // Volumen y microfono
+        val sound = card()
+        sound.addView(section("Volumen de Rika"))
+        volLabel = label("", 14f, fg)
+        sound.addView(volLabel)
+        volBar = seek(100, { prefs.voiceVolume = it; showSound() })
+        sound.addView(volBar)
+        boostLabel = label("", 14f, fg).apply { setPadding(0, dp(6), 0, 0) }
+        sound.addView(boostLabel)
+        boostBar = seek(Prefs.MAX_BOOST, { prefs.voiceBoost = it; showSound() })
+        sound.addView(boostBar)
+        sound.addView(hint("Mientras habla, Rika pone el volumen a ese nivel y luego lo regresa (con audífonos no lo sube). El refuerzo la hace sonar más fuerte que el máximo normal. También puedes decirle «Rika, habla más fuerte» o «habla más bajito». Prueba con «Probar voz»."))
+        sound.addView(section("Micrófono"))
+        micLabel = label("", 14f, accent2, bold = true)
+        sound.addView(micLabel)
+        sound.addView(button("🎙 Elegir micrófono") { pickMic() }, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, dp(52)
+        ).apply { topMargin = dp(8); bottomMargin = dp(6) })
+        gainLabel = label("", 14f, fg).apply { setPadding(0, dp(6), 0, 0) }
+        sound.addView(gainLabel)
+        gainBar = seek(Prefs.MAX_GAIN - 10, { prefs.micGain = it + 10; showSound() }, onDone = { reloadEars() })
+        sound.addView(gainBar)
+        sound.addView(hint("Sube la sensibilidad para que te oiga desde lejos; si entiende mal o se activa con el ruido, bájala. Mira la barrita 🎤 de arriba: al hablarle debe moverse bastante. Si tu celular no acepta el micrófono amplificado, Rika te avisa y usa el normal."))
+        root.addView(sound)
 
         // Llaves
         val keys = card()
@@ -423,6 +525,7 @@ class MainActivity : Activity() {
         apps.addView(section("Abrir apps con la voz"))
         apps.addView(hint("Di «Rika, abre WhatsApp», «Rika, ábreme la cámara»… Android solo deja que Rika abra apps estando en segundo plano si le das el permiso «Mostrar sobre otras apps». En Xiaomi activa también «Mostrar ventanas emergentes en segundo plano» (en Otros permisos)."))
         appsStatus = label("", 14f, muted, bold = true).apply { setPadding(0, dp(6), 0, 0) }
+        apps.addView(hint("Música y videos: «Rika, reproduce Despacito en YouTube», «pon a Bad Bunny en Spotify», «Rika, pausa», «siguiente», «súbele». Si no dices la app, usa la última que pediste."))
         apps.addView(appsStatus)
         apps.addView(button("Permitir abrir apps") { allowOpeningApps() }, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, dp(52)
@@ -543,6 +646,18 @@ class MainActivity : Activity() {
     private fun secret(hintText: String) = input(hintText).apply {
         inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
         typeface = Typeface.MONOSPACE
+    }
+
+    private fun seek(max: Int, onChange: (Int) -> Unit, onDone: (() -> Unit)? = null) = SeekBar(this).apply {
+        this.max = max
+        progressTintList = ColorStateList.valueOf(accent)
+        thumbTintList = ColorStateList.valueOf(accent)
+        setPadding(dp(12), dp(12), dp(12), dp(12))
+        setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(bar: SeekBar, value: Int, fromUser: Boolean) { if (fromUser) onChange(value) }
+            override fun onStartTrackingTouch(bar: SeekBar) {}
+            override fun onStopTrackingTouch(bar: SeekBar) { onDone?.invoke() }
+        })
     }
 
     private fun check(t: String) = CheckBox(this).apply {

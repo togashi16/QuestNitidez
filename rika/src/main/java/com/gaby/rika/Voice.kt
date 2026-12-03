@@ -2,9 +2,11 @@ package com.gaby.rika
 
 import android.content.Context
 import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.MediaPlayer
+import android.media.audiofx.LoudnessEnhancer
 import android.os.SystemClock
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
@@ -42,6 +44,8 @@ class Voice(ctx: Context, private val prefs: Prefs) {
     private val fileSeq = AtomicInteger(0)
     @Volatile private var pending: List<Future<File>> = emptyList()
     private var focus: AudioFocusRequest? = null
+    private var savedVolume = -1 // volumen multimedia antes de que Rika lo subiera
+    private var setVolume = -1
 
     private val ttsReady = CountDownLatch(1)
     @Volatile private var ttsOk = false
@@ -75,6 +79,7 @@ class Voice(ctx: Context, private val prefs: Prefs) {
         play.execute {
             var err: String? = null
             requestFocus()
+            louder()
             try {
                 if (!useFish) {
                     err = androidSay(SpeechText.stripTags(clean), my)
@@ -111,6 +116,7 @@ class Voice(ctx: Context, private val prefs: Prefs) {
                     }
                 }
             } finally {
+                restoreVolume()
                 abandonFocus()
             }
             onDone(err)
@@ -192,10 +198,12 @@ class Voice(ctx: Context, private val prefs: Prefs) {
 
     private fun playFile(file: File, my: Int) {
         val mp = MediaPlayer()
+        var boost: LoudnessEnhancer? = null
         try {
             mp.setAudioAttributes(attrs)
             mp.setDataSource(file.absolutePath)
             mp.prepare()
+            boost = boostFor(mp)
             val done = CountDownLatch(1)
             mp.setOnCompletionListener { done.countDown() }
             mp.setOnErrorListener { _, _, _ -> done.countDown(); true }
@@ -210,8 +218,66 @@ class Voice(ctx: Context, private val prefs: Prefs) {
             }
         } catch (_: Exception) {
         } finally {
+            try { boost?.release() } catch (_: Exception) {}
             mp.release()
         }
+    }
+
+    // ---------------- Volumen ----------------
+
+    /** Refuerzo extra de la voz (mas fuerte que el maximo normal, con limitador). */
+    private fun boostFor(mp: MediaPlayer): LoudnessEnhancer? {
+        val db = prefs.voiceBoost
+        if (db <= 0) return null
+        return try {
+            LoudnessEnhancer(mp.audioSessionId).apply {
+                setTargetGain(db * 100)
+                enabled = true
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /** Mientras habla, pone el volumen multimedia al nivel elegido para Rika (y luego lo regresa). */
+    private fun louder() {
+        savedVolume = -1
+        val pct = prefs.voiceVolume
+        if (pct <= 0 || headphones()) return
+        try {
+            val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+            val target = Math.round(max * pct / 100f).coerceIn(1, max)
+            val cur = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+            if (cur == target) return
+            am.setStreamVolume(AudioManager.STREAM_MUSIC, target, 0)
+            savedVolume = cur
+            setVolume = target
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun restoreVolume() {
+        if (savedVolume < 0) return
+        try {
+            // Si moviste el volumen mientras hablaba, se respeta lo tuyo.
+            if (am.getStreamVolume(AudioManager.STREAM_MUSIC) == setVolume) {
+                am.setStreamVolume(AudioManager.STREAM_MUSIC, savedVolume, 0)
+            }
+        } catch (_: Exception) {
+        }
+        savedVolume = -1
+    }
+
+    /** Con audifonos no se sube el volumen (para no lastimar tus oidos). */
+    private fun headphones(): Boolean = try {
+        am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any {
+            it.type in setOf(
+                AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_WIRED_HEADPHONES, AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+                AudioDeviceInfo.TYPE_BLUETOOTH_SCO, AudioDeviceInfo.TYPE_USB_HEADSET, 26 /* BLE_HEADSET */, 23 /* HEARING_AID */,
+            )
+        }
+    } catch (_: Exception) {
+        false
     }
 
     // ---------------- Voz del sistema (respaldo) ----------------

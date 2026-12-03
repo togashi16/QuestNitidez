@@ -59,6 +59,35 @@ class Prefs(ctx: Context) {
             e.apply()
         }
 
+    /** Volumen al que habla Rika, en % del volumen multimedia (0 = como esté el celular). */
+    var voiceVolume: Int
+        get() = sp.getInt("voice_volume", 85).coerceIn(0, 100)
+        set(v) = sp.edit().putInt("voice_volume", v.coerceIn(0, 100)).apply()
+
+    /** Refuerzo extra de la voz de Fish Audio, en decibeles (0 a 12). */
+    var voiceBoost: Int
+        get() = sp.getInt("voice_boost", 6).coerceIn(0, MAX_BOOST)
+        set(v) = sp.edit().putInt("voice_boost", v.coerceIn(0, MAX_BOOST)).apply()
+
+    /** Microfono elegido ("" = automatico). Ver [Mic.key]. */
+    var micDevice: String
+        get() = str("mic_device", "")
+        set(v) = put("mic_device", v)
+
+    /** Sensibilidad del micro en decimos: 10 = ×1 (normal) ... 60 = ×6. */
+    var micGain: Int
+        get() = sp.getInt("mic_gain", 20).coerceIn(10, MAX_GAIN)
+        set(v) = sp.edit().putInt("mic_gain", v.coerceIn(10, MAX_GAIN)).apply()
+
+    /** Ultima app de musica que pediste por nombre (para "pon Despacito" sin decir donde). */
+    var lastPlayer: String
+        get() = str("last_player", "")
+        set(v) = put("last_player", v)
+
+    var ytVersion: String
+        get() = str("yt_version", YouTube.DEFAULT_VERSION).ifBlank { YouTube.DEFAULT_VERSION }
+        set(v) = put("yt_version", v)
+
     /** Rika silencio multimedia (para quitar el pitido) y aun no lo devuelve. */
     var mutedByRika: Boolean
         get() = sp.getBoolean("muted_by_rika", false)
@@ -77,6 +106,8 @@ class Prefs(ctx: Context) {
     companion object {
         const val DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
         const val DEFAULT_FISH_MODEL = "s3-pro"
+        const val MAX_BOOST = 12
+        const val MAX_GAIN = 60
 
         private val hexId = Regex("[0-9a-fA-F]{32}")
 

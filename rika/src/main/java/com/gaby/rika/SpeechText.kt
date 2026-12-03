@@ -31,6 +31,45 @@ object SpeechText {
         return s.replace(Regex("\\s+"), " ").trim()
     }
 
+    // ---------------- Sin apodos ----------------
+
+    /** Apodos de cariño que Rika nunca debe usar para llamarte. */
+    private const val PET =
+        "mi vida mía|mi amor|amor mío|amor mio|amorcito|mi amorcito|amor|mi vida|vida mía|mi cielo|cielito|cielo|mi corazón|mi corazon|" +
+            "corazoncito|corazón|corazon|mi cariño|cariñito|cariño|carino|mi rey|mi reina|reinita|mi niña|mi nena|nena|" +
+            "mi bebé|mi bebe|bebé|bebe|mi tesoro|tesoro|mi sol|preciosa|precioso|guapa|guapo|linda|lindo|hermosa|hermoso|" +
+            "bonita|chula|chulo"
+
+    /** Los que solo son apodo (no adjetivos): se quitan tambien al inicio de la frase. */
+    private const val PET_NOUN =
+        "mi amor|amor mío|amor mio|amorcito|mi amorcito|amor|mi vida|mi cielo|cielito|cielo|mi corazón|mi corazon|" +
+            "corazoncito|corazón|corazon|mi cariño|cariñito|cariño|carino|mi rey|mi reina|reinita|mi niña|mi nena|nena|" +
+            "mi bebé|mi bebe|bebé|bebe|mi tesoro|tesoro"
+
+    private const val END = "(?=\\s*[,.;:!?¡¿…)]|\\s*$)"
+    private val petAfterComma = Regex("(?iu),\\s*(?:$PET)$END")
+    private val petAfterGreeting = Regex(
+        "(?iu)((?<!\\p{L})(?:hola|holi|claro|ay|oye|listo|gracias|va|sí|si|bueno|ok|okey|buenos días|buenas tardes|buenas noches|" +
+            "con gusto|de nada|perfecto|uy|wow|ándale|andale|órale|orale))\\s+(?:$PET)$END"
+    )
+    private val petAtStart = Regex("(?iu)(^|[.!?…]\\s+|[¡¿]\\s*|\\]\\s*)(?:$PET_NOUN)\\s*,\\s*")
+
+    /** Quita «mi amor», «cariño», «linda»... cuando son para llamarte (no "una canción de amor"). */
+    fun noPetNames(text: String): String {
+        var s = text
+        s = petAfterComma.replace(s, "")
+        s = petAfterGreeting.replace(s, "$1")
+        s = petAtStart.replace(s) { m ->
+            val lead = m.groupValues[1]
+            // Lo que sigue empieza con mayuscula: "Mi amor, son..." -> "Son..."
+            lead + "\u0000"
+        }
+        s = Regex("\u0000(\\p{L})").replace(s) { it.groupValues[1].uppercase() }.replace("\u0000", "")
+        // Signos que quedaron solos: "¡!" , "¡ ," ...
+        s = s.replace(Regex("¡\\s*!"), "").replace(Regex("¿\\s*\\?"), "")
+        return s.replace(Regex("\\s+([,.!?…])"), "$1").replace(Regex("\\s{2,}"), " ").trim()
+    }
+
     /** Texto sin etiquetas, para mostrar en pantalla o para la voz del sistema. */
     fun stripTags(s: String): String =
         anyBracket.replace(s, "")

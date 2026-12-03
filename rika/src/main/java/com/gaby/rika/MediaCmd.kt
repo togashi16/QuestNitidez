@@ -1,0 +1,324 @@
+package com.gaby.rika
+
+/**
+ * Ordenes de musica, video y volumen (sin Android, para poder probarlo):
+ * "reproduce Despacito en YouTube", "pon a Bad Bunny en Spotify", "pausa", "siguiente",
+ * "súbele", "volumen al 50", "habla más fuerte"...
+ */
+object MediaCmd {
+
+    enum class App(val pkg: String, val label: String) {
+        YOUTUBE("com.google.android.youtube", "YouTube"),
+        YOUTUBE_MUSIC("com.google.android.apps.youtube.music", "YouTube Music"),
+        SPOTIFY("com.spotify.music", "Spotify"),
+    }
+
+    enum class Key { PAUSE, RESUME, NEXT, PREVIOUS }
+
+    sealed class Level {
+        object Up : Level()
+        object Down : Level()
+        object Max : Level()
+        data class Percent(val pct: Int) : Level()
+    }
+
+    sealed class Cmd {
+        /** [query] vacio = "pon musica" (continuar o lo que sea). */
+        data class Play(val query: String, val app: App?, val video: Boolean = false) : Cmd()
+        /** "busca X en YouTube": abre la busqueda sin reproducir. */
+        data class Search(val query: String, val app: App) : Cmd()
+        data class Control(val key: Key) : Cmd()
+        /** [voice] = el volumen de la voz de Rika; si no, el multimedia del celular. */
+        data class Volume(val voice: Boolean, val level: Level) : Cmd()
+    }
+
+    fun parse(command: String): Cmd? {
+        var ws = words(command)
+        ws = trimEnd(trimStart(ws))
+        if (ws.isEmpty()) return null
+        val s = ws.joinToString(" ") { it.n }
+        return parseVolume(s) ?: parseControl(s) ?: parseOpenAndPlay(ws, s) ?: parsePlay(ws)
+    }
+
+    // ---------------- Palabras ----------------
+
+    /** Palabra normalizada [n] y como se dijo [raw] (con acentos, para buscar bien "Peña"). */
+    private data class W(val n: String, val raw: String)
+
+    private fun words(text: String): List<W> = text.trim().split(Regex("\\s+")).flatMap { tok ->
+        val n = Wake.norm(tok)
+        when {
+            n.isEmpty() -> emptyList()
+            n.contains(' ') -> n.split(' ').map { W(it, it) }
+            else -> listOf(W(n, tok.trim { !it.isLetterOrDigit() }))
+        }
+    }
+
+    private val politeStart = listOf(
+        "me haces el favor de", "hazme el favor de", "por favor", "me puedes", "me podrias", "quiero que",
+        "quisiera que", "puedes", "podrias", "oye", "porfa", "porfis", "ahora", "ahorita", "ya", "y", "me", "tu",
+        "rika", "rica", "este", "bueno", "pues", "ok", "okay", "oki", "hey", "plis", "please", "a ver",
+    ).map { it.split(" ") }
+
+    private val politeEnd = listOf(
+        "por favor", "porfa", "porfis", "please", "plis", "rika", "rica", "ya", "ahora", "ahorita", "rapido", "gracias",
+    ).map { it.split(" ") }
+
+    private fun trimStart(ws: List<W>): List<W> {
+        var list = ws
+        loop@ while (list.isNotEmpty()) {
+            for (p in politeStart) {
+                // "me" solo si sigue un verbo: "me pones Despacito"; "me" suelto no se quita de mas.
+                if (list.size > p.size && list.take(p.size).map { it.n } == p) {
+                    list = list.drop(p.size)
+                    continue@loop
+                }
+            }
+            break
+        }
+        return list
+    }
+
+    private fun trimEnd(ws: List<W>): List<W> {
+        var list = ws
+        loop@ while (list.isNotEmpty()) {
+            for (p in politeEnd) {
+                if (list.size > p.size && list.takeLast(p.size).map { it.n } == p) {
+                    list = list.dropLast(p.size)
+                    continue@loop
+                }
+            }
+            break
+        }
+        return list
+    }
+
+    // ---------------- Volumen ----------------
+
+    private val voiceUp = Regex(
+        "^(?:habla|hablame|hablas|hablale|hablanos)(?: un poco| tantito| un poquito)? mas (?:fuerte|alto|recio|duro)$|" +
+            "^no te (?:oigo|escucho)(?: bien| nada| muy bien)?$|^(?:mas fuerte|mas alto)$|^(?:subete|aumentate) (?:el |tu )?volumen$|" +
+            "^(?:pon|ponte) (?:tu|la) (?:voz|volumen) mas (?:fuerte|alto)$"
+    )
+    private val voiceDown = Regex(
+        "^(?:habla|hablame|hablas|hablale)(?: un poco| tantito| un poquito)? mas (?:bajo|bajito|quedito|suave|suavecito)$|" +
+            "^(?:mas bajito|mas quedito|mas suave)$|^bajate (?:el |tu )?volumen$|^no grites$|" +
+            "^(?:pon|ponte) (?:tu|la) (?:voz|volumen) mas (?:bajo|bajito|suave)$"
+    )
+    private val upVerbs = setOf("sube", "subele", "subelo", "subir", "aumenta", "aumentale", "subanle", "subale", "mas")
+    private val downVerbs = setOf("baja", "bajale", "bajalo", "bajar", "disminuye", "disminuyele", "bajenle", "bajele", "menos")
+    private val implicitVolume = setOf("subele", "bajale", "subelo", "bajalo", "subanle", "bajenle", "subale", "bajele")
+    private val setVerbs = setOf("pon", "ponle", "ponme", "deja", "dejale", "cambia", "volumen", "sube", "baja", "subele", "bajale")
+
+    private fun parseVolume(s: String): Cmd? {
+        if (voiceUp.matches(s)) return Cmd.Volume(true, Level.Up)
+        if (voiceDown.matches(s)) return Cmd.Volume(true, Level.Down)
+        val ws = s.split(" ")
+        val first = ws.first()
+        val hasVolume = "volumen" in ws || ("voz" in ws && ("tu" in ws || "su" in ws))
+        if (!hasVolume && first !in implicitVolume) return null
+        val voice = (("tu" in ws || "su" in ws) && ("volumen" in ws || "voz" in ws)) ||
+            ws.any { it == "rika" || it == "rica" } || s.contains("de tu voz") ||
+            s.endsWith(" volumen de") // "baja el volumen de Rika" (el nombre se lo quedo el detector)
+        // Nivel exacto: "volumen al 50", "volumen al máximo", "a la mitad".
+        val number = ws.firstNotNullOfOrNull { it.toIntOrNull() }?.takeIf { it in 0..100 }
+        val level: Level? = when {
+            ws.any { it == "maximo" || it == "tope" || it == "full" } || s.contains("a todo") -> Level.Max
+            number != null -> Level.Percent(number)
+            "mitad" in ws -> Level.Percent(50)
+            first in upVerbs -> Level.Up
+            first in downVerbs -> Level.Down
+            else -> null
+        }
+        if (level == null) return null
+        if (level is Level.Up || level is Level.Down) {
+            if (first !in upVerbs && first !in downVerbs) return null
+        } else if (first !in setVerbs && first !in upVerbs) {
+            return null
+        }
+        return Cmd.Volume(voice, level)
+    }
+
+    // ---------------- Pausa, siguiente... ----------------
+
+    private const val THING = "(?: (?:a )?(?:la|el|esta|este|esa|ese) (?:musica|cancion|video|rola|tema|reproduccion|cancioncita))?" +
+        "(?: (?:en |de |a |el |la )?(?:youtube|spotify|youtube music))?"
+
+    private val pause = Regex(
+        "^(?:pausa|pausala|pausalo|pausar|pon pausa|ponle pausa|ponla en pausa|ponlo en pausa|dale pausa|stop)$THING$|" +
+            "^(?:para|parale|parala|detén|deten|detenla|detenlo|detener|quita|quitale|quitala|apaga|apagale|apagala|calla|callale)" +
+            " (?:a )?(?:la|el|esta|este|esa|ese) (?:musica|cancion|video|rola|tema|reproduccion)$"
+    )
+    private val resume = Regex(
+        "^(?:continua|continuala|continualo|reanuda|reanudala|reanudalo|despausa|despausala|dale play|play|reproduce|reproducela|" +
+            "quita la pausa|quitale la pausa|quitale pausa|sigue|siguele)$THING$|" +
+            "^(?:sigue|siguele|continua) (?:con )?(?:la|el) (?:musica|cancion|video|rola)$"
+    )
+    private val next = Regex(
+        "^(?:(?:pon|ponme|pasa a|cambia a|salta a|ve a|vete a) )?(?:la )?siguiente(?: cancion| rola| video| tema)?$|" +
+            "^(?:pasa|pasale|pasala|salta|saltate|saltala|saltale|brinca|brincate|brincale|cambia|cambiale|cambiala|adelanta|skip|skipea)" +
+            "(?: (?:la|esta|el|este|esa|de|a la))? (?:cancion|rola|video|tema)$|" +
+            "^(?:otra cancion|otra rola|pon otra|ponme otra|pon otra cancion|ponme otra cancion|next|siguiente por favor)$"
+    )
+    private val previous = Regex(
+        "^(?:(?:pon|ponme|regresa a|vuelve a|ve a|regresate a) )?(?:la )?(?:cancion |rola |video )?anterior(?: cancion| rola| video)?$|" +
+            "^(?:regresa|regresale|regresala|atrasa)(?: (?:la|el|a la))? (?:cancion|rola|video)(?: anterior)?$|" +
+            "^(?:la de antes|la cancion de antes|pon la de antes|ponme la de antes)$"
+    )
+
+    private fun parseControl(s: String): Cmd? = when {
+        pause.matches(s) -> Cmd.Control(Key.PAUSE)
+        next.matches(s) -> Cmd.Control(Key.NEXT)
+        previous.matches(s) -> Cmd.Control(Key.PREVIOUS)
+        resume.matches(s) -> Cmd.Control(Key.RESUME)
+        else -> null
+    }
+
+    // ---------------- Reproducir ----------------
+
+    private val appNames: List<Pair<List<String>, App>> = listOf(
+        "youtube music" to App.YOUTUBE_MUSIC, "youtube musica" to App.YOUTUBE_MUSIC, "yutub music" to App.YOUTUBE_MUSIC,
+        "you tube music" to App.YOUTUBE_MUSIC, "yutu music" to App.YOUTUBE_MUSIC, "yt music" to App.YOUTUBE_MUSIC,
+        "youtube" to App.YOUTUBE, "you tube" to App.YOUTUBE, "yu tube" to App.YOUTUBE, "yutub" to App.YOUTUBE,
+        "yutu" to App.YOUTUBE, "youtub" to App.YOUTUBE, "yutube" to App.YOUTUBE, "yutuv" to App.YOUTUBE, "yutuf" to App.YOUTUBE,
+        "spotify" to App.SPOTIFY, "espotifai" to App.SPOTIFY, "spotifai" to App.SPOTIFY, "espotify" to App.SPOTIFY,
+        "spoti" to App.SPOTIFY, "espoti" to App.SPOTIFY, "spotyfy" to App.SPOTIFY, "spotifay" to App.SPOTIFY,
+        "espotifay" to App.SPOTIFY,
+    ).map { (k, v) -> k.split(" ") to v }.sortedByDescending { it.first.size }
+
+    private val prepositions = setOf("en", "por", "de", "desde", "con", "del", "usando")
+
+    /** Quita "en YouTube" / "por Spotify" y dice cual app pidieron. */
+    private fun extractApp(ws: List<W>): Pair<App?, List<W>> {
+        val ns = ws.map { it.n }
+        for (i in ns.indices) {
+            for ((name, app) in appNames) {
+                if (i + name.size <= ns.size && ns.subList(i, i + name.size) == name) {
+                    var from = i
+                    if (from > 0 && ns[from - 1] in prepositions) from--
+                    // "en la app de YouTube"
+                    if (from >= 2 && ns[from - 1] == "app" && ns[from - 2] in setOf("la", "el")) {
+                        from -= 2
+                        if (from > 0 && ns[from - 1] in prepositions) from--
+                    }
+                    return app to (ws.subList(0, from) + ws.subList(i + name.size, ws.size))
+                }
+            }
+        }
+        return null to ws
+    }
+
+    private val strongVerbs = listOf(
+        "reproduce", "reproduceme", "reproducir", "reproduzca", "reproduzcas", "reproducela", "reproducelo",
+        "quiero escuchar", "quiero oir", "quisiera escuchar", "quisiera oir", "quiero escuchar la", "ponme a escuchar",
+        "play", "toca la cancion", "tocame la cancion",
+    ).map { it.split(" ") }.sortedByDescending { it.size }
+    private val weakVerbs = listOf(
+        "pon", "ponme", "pones", "poner", "ponle", "ponga", "pongas", "ponnos", "toca", "tocame", "tocar",
+        "quiero ver", "quisiera ver", "echate", "echame",
+    ).map { it.split(" ") }.sortedByDescending { it.size }
+    private val searchVerbs = listOf("busca", "buscame", "buscar", "busques", "encuentra", "encuentrame", "busca me")
+        .map { it.split(" ") }.sortedByDescending { it.size }
+
+    /** Palabras que dicen que es musica o video aunque no digas la app. */
+    private val musicWords = setOf(
+        "cancion", "canciones", "cancioncita", "musica", "musiquita", "rola", "rolas", "tema", "temas", "video", "videos",
+        "videoclip", "playlist", "lista", "album", "disco", "podcast", "mix", "radio", "reggaeton", "regueton", "cumbia",
+        "cumbias", "salsa", "bachata", "rock", "pop", "banda", "corridos", "corrido", "rancheras", "ranchera", "mariachi",
+        "jazz", "clasica", "electronica", "rap", "trap", "hip", "merengue", "boleros", "bolero", "baladas", "balada",
+        "lofi", "nortenas", "nortena", "metal", "kpop", "villancicos", "himnos", "alabanzas",
+    )
+
+    /** "pon una alarma", "pon el brillo"... no son musica. */
+    private val notMusic = setOf(
+        "alarma", "alarmas", "temporizador", "timer", "recordatorio", "modo", "brillo", "wifi", "bluetooth", "datos",
+        "linterna", "nota", "atencion", "cuidado", "contrasena", "huevos", "pausa", "volumen",
+    )
+
+    /** Al inicio de lo que pides con "pon": no es el nombre de una cancion ("pon un ejemplo"). */
+    private val determiners = setOf(
+        "un", "una", "unos", "unas", "el", "la", "los", "las", "lo", "mi", "mis", "tu", "tus", "su", "sus", "mas", "otro",
+        "otra", "esto", "eso", "este", "esta", "ese", "esa", "que", "como", "cuanto", "de", "en", "al", "le", "les", "se", "te", "me",
+    )
+
+    /** Despues de "quiero escuchar": no es una cancion. */
+    private val notSongs = setOf("chiste", "chistes", "cuento", "cuentos", "historia", "broma", "bromas", "adivinanza", "poema", "tu", "te")
+
+    private val itemWords = setOf("cancion", "cancioncita", "rola", "tema", "video", "videoclip")
+    private val emptyQueries = setOf(
+        "", "musica", "musiquita", "algo", "algo de musica", "algo de musiquita", "una cancion", "cancion", "canciones",
+        "un video", "video", "videos", "la musica", "una rola", "rolas", "algo bonito", "algo de musica bonita",
+    )
+
+    private fun startsWith(ns: List<String>, verbs: List<List<String>>): Int =
+        verbs.firstOrNull { v -> ns.size >= v.size && ns.subList(0, v.size) == v }?.size ?: 0
+
+    private fun parsePlay(all: List<W>): Cmd? {
+        val (app, ws) = extractApp(all)
+        val ns = ws.map { it.n }
+        if (ns.isEmpty()) return null
+
+        val strong = startsWith(ns, strongVerbs)
+        val weak = if (strong == 0) startsWith(ns, weakVerbs) else 0
+        val search = if (strong == 0 && weak == 0) startsWith(ns, searchVerbs) else 0
+        val verbLen = maxOf(strong, weak, search)
+        if (verbLen == 0) return null
+        var obj = ws.drop(verbLen)
+        val on = obj.map { it.n }
+
+        if (search > 0) {
+            // "busca X" sin app es una pregunta para Gemini.
+            if (app == null || obj.isEmpty()) return null
+            return Cmd.Search(clean(obj), app)
+        }
+        if (on.any { it in notMusic }) return null
+        if (strong > 0 && app == null && on.any { it in notSongs } && on.none { it in musicWords }) return null
+        val wantsToSee = ns.take(verbLen).contains("ver")
+        val videoWord = on.any { it == "video" || it == "videos" || it == "videoclip" }
+        val video = wantsToSee || videoWord
+        val musical = on.any { it in musicWords } || on.firstOrNull() == "a" ||
+            (on.size >= 2 && on[0] == "algo" && on[1] == "de") || (on.size >= 2 && on[0] == "lo" && on[1] == "ultimo")
+        // "ponme Despacito" sí; "pon un ejemplo" no (eso se lo pregunta a Gemini).
+        if (weak > 0 && app == null && !musical && !videoWord && (on.isEmpty() || on.first() in determiners)) return null
+        if (wantsToSee && app == null && !videoWord) return null // "quiero ver mis fotos"
+
+        if (on.firstOrNull() == "a" && on.size > 1) obj = obj.drop(1) // "pon a Shakira"
+        return Cmd.Play(clean(obj), app, video)
+    }
+
+    /** "la canción de Despacito" -> "Despacito"; "música" -> "" (lo que sea). */
+    private fun clean(obj: List<W>): String {
+        var list = obj
+        while (list.isNotEmpty() && list.last().n in prepositions) list = list.dropLast(1)
+        val ns = list.map { it.n }
+        var skip = 0
+        if (ns.size > skip && ns[skip] in setOf("la", "el", "una", "un", "esa", "esta", "ese", "este")) skip++
+        if (ns.size > skip + 1 && ns[skip] in itemWords) {
+            skip++
+            if (ns.size > skip + 1 && ns[skip] in setOf("de", "del")) skip++
+            else if (ns.size > skip + 3 && ns.subList(skip, skip + 3) == listOf("que", "se", "llama")) skip += 3
+            else if (ns.size > skip + 1 && ns[skip] in setOf("llamada", "llamado")) skip++
+            list = list.drop(skip)
+        }
+        val q = list.joinToString(" ") { it.raw }.trim()
+        return if (Wake.norm(q) in emptyQueries) "" else q
+    }
+
+    private val openVerbs = setOf("abre", "abreme", "abrir", "entra", "inicia")
+    private val thenVerbs = listOf("pon", "ponme", "reproduce", "reproduceme", "busca", "buscame", "toca", "tocame")
+
+    /** "abre YouTube y pon Despacito". */
+    private fun parseOpenAndPlay(ws: List<W>, s: String): Cmd? {
+        if (ws.first().n !in openVerbs) return null
+        val y = ws.indexOfFirst { it.n == "y" }
+        if (y < 2 || y + 2 > ws.size) return null
+        val (app, rest) = extractApp(ws.subList(0, y))
+        if (app == null || rest.size > 3) return null
+        val verb = ws[y + 1].n
+        if (verb !in thenVerbs) return null
+        val obj = ws.drop(y + 2)
+        if (s.isEmpty() || obj.isEmpty()) return null
+        return if (verb.startsWith("busca")) Cmd.Search(clean(obj), app)
+        else Cmd.Play(clean(if (obj.first().n == "a" && obj.size > 1) obj.drop(1) else obj), app, video = app == App.YOUTUBE)
+    }
+}

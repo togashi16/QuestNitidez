@@ -56,6 +56,7 @@ class RikaService : Service(), Ears.Listener {
     private lateinit var brain: Brain
     private lateinit var launcher: AppLauncher
     private lateinit var weather: Weather
+    private lateinit var music: Music
     private var wakeLock: PowerManager.WakeLock? = null
     private var foreground = false
     private var mode = Mode.LISTENING
@@ -75,6 +76,7 @@ class RikaService : Service(), Ears.Listener {
         brain = Brain(prefs)
         launcher = AppLauncher(this)
         weather = Weather(prefs)
+        music = Music(this, prefs)
         ears = Ears(this, prefs, this)
         createChannel()
         wakeLock = getSystemService(PowerManager::class.java)
@@ -164,6 +166,10 @@ class RikaService : Service(), Ears.Listener {
                 setStatus(IDLE)
             }
             else -> {
+                MediaCmd.parse(q)?.let {
+                    media(it, q)
+                    return
+                }
                 val app = AppMatch.parseOpen(q)
                 val close = if (app == null) AppMatch.parseClose(q) else null
                 when {
@@ -272,6 +278,139 @@ class RikaService : Service(), Ears.Listener {
         }
     }
 
+    // ---------------- Musica, videos y volumen ----------------
+
+    private fun media(cmd: MediaCmd.Cmd, question: String) {
+        attentionUntil = 0
+        when (cmd) {
+            is MediaCmd.Cmd.Play -> play(question) { music.prepare(cmd) to cmd.query }
+            is MediaCmd.Cmd.Search -> play(question) { music.prepareSearch(cmd) to cmd.query }
+            is MediaCmd.Cmd.Control -> control(cmd.key, question)
+            is MediaCmd.Cmd.Volume -> if (cmd.voice) voiceVolume(cmd.level, question) else mediaVolume(cmd.level, question)
+        }
+    }
+
+    /** "Rika, reproduce Despacito en YouTube": avisa, y al terminar de hablar abre la app. */
+    private fun play(question: String, prepare: () -> Pair<Music.Plan, String>) {
+        val id = ++turn
+        voice.stop()
+        main.removeCallbacks(resumeRunnable)
+        mode = Mode.THINKING
+        ears.pause()
+        Chime.play(rising = true)
+        RikaState.add("Tú: $question")
+        setStatus("Buscando la música…")
+        worker.execute {
+            val prepared = try {
+                prepare()
+            } catch (e: Exception) {
+                RikaState.add("⚠ ${e.javaClass.simpleName}: ${e.message}")
+                null
+            }
+            main.post {
+                if (id != turn || closed) return@post
+                if (prepared == null) {
+                    say("[surprised] ¡Uy! No pude poner la música. ¿Me lo pides otra vez?")
+                    return@post
+                }
+                val (plan, query) = prepared
+                if (MainActivity.visible || AppLauncher.canOpenApps(this)) {
+                    // Primero habla y luego pone la musica, para no hablar encima de la cancion.
+                    say(Music.announce(plan, query)) { launchMedia(plan) }
+                } else {
+                    launchMedia(plan)
+                    say(
+                        "[happy] Te dejé ${plan.app.label} en la notificación, tócala para que empiece. " +
+                            "Si me das el permiso de mostrarme sobre otras apps, la pongo yo solita."
+                    )
+                }
+            }
+        }
+    }
+
+    private fun launchMedia(plan: Music.Plan) {
+        ears.holdMute(20_000)
+        val r = launcher.launch(plan.target, media = true)
+        if (r == AppLauncher.Result.FAILED) RikaState.add("⚠ No pude abrir ${plan.app.label}")
+        if (r != AppLauncher.Result.OPENED) return
+        val mine = turn
+        if (plan.pressPlay) {
+            main.postDelayed({ if (turn == mine && !music.isPlaying()) music.key(MediaCmd.Key.RESUME) }, 3_000)
+        }
+        if (plan.retry) {
+            // Spotify a veces solo abre si estaba cerrado: se le vuelve a pedir la cancion.
+            main.postDelayed({
+                if (turn == mine && !closed && !music.isPlaying()) launcher.launch(plan.target, media = true)
+            }, 7_000)
+        }
+    }
+
+    /** Pausa, continuar, siguiente, anterior: sin hablar, para no interrumpir la musica. */
+    private fun control(key: MediaCmd.Key, question: String) {
+        ++turn
+        voice.stop()
+        Chime.play(rising = key != MediaCmd.Key.PAUSE)
+        music.key(key)
+        if (key != MediaCmd.Key.PAUSE) ears.holdMute(15_000)
+        RikaState.add("Tú: $question")
+        RikaState.add(
+            "Rika: " + when (key) {
+                MediaCmd.Key.PAUSE -> "⏸ Pausa"
+                MediaCmd.Key.RESUME -> "▶ Continúo la música"
+                MediaCmd.Key.NEXT -> "⏭ Siguiente"
+                MediaCmd.Key.PREVIOUS -> "⏮ Anterior"
+            }
+        )
+        backToListening()
+    }
+
+    /** "Súbele", "volumen al 50": el volumen del celular (muestra la barrita, sin hablar). */
+    private fun mediaVolume(level: MediaCmd.Level, question: String) {
+        ++turn
+        voice.stop()
+        ears.holdMute(3_000)
+        val pct = music.mediaVolume(level)
+        RikaState.add("Tú: $question")
+        RikaState.add("Rika: 🔊 Volumen al $pct %")
+        backToListening()
+    }
+
+    /** "Habla más fuerte", "habla más bajito": el volumen de la voz de Rika. */
+    private fun voiceVolume(level: MediaCmd.Level, question: String) {
+        RikaState.add("Tú: $question")
+        val vol = prefs.voiceVolume.takeIf { it > 0 } ?: 70
+        val boost = prefs.voiceBoost
+        val reply = when (level) {
+            MediaCmd.Level.Up -> when {
+                vol < 100 -> { prefs.voiceVolume = vol + 15; "[excited] ¡Así! ¿Ahora sí me escuchas bien?" }
+                boost < Prefs.MAX_BOOST -> { prefs.voiceBoost = boost + 3; "[excited] ¡Más fuerte! ¿Así me escuchas bien?" }
+                else -> "[laughing] ¡Ya estoy hablando lo más fuerte que puedo!"
+            }
+            MediaCmd.Level.Down -> when {
+                vol >= 100 && boost > 0 -> { prefs.voiceBoost = maxOf(0, boost - 3); "[soft tone] Listo, hablo un poco más bajito. ¿Así está bien?" }
+                vol > 15 -> { prefs.voiceVolume = maxOf(15, vol - 15); "[soft tone] Listo, hablo más bajito. ¿Así está bien?" }
+                else -> "[soft tone] Ya estoy hablando bajito. Si quieres, baja el volumen del celular."
+            }
+            MediaCmd.Level.Max -> {
+                prefs.voiceVolume = 100
+                prefs.voiceBoost = Prefs.MAX_BOOST
+                "[excited] ¡Listo! ¡A todo volumen!"
+            }
+            is MediaCmd.Level.Percent -> {
+                prefs.voiceVolume = level.pct.coerceIn(10, 100)
+                "[happy] Listo, mi voz al ${prefs.voiceVolume} por ciento."
+            }
+        }
+        say(reply)
+    }
+
+    private fun backToListening() {
+        main.removeCallbacks(resumeRunnable)
+        mode = Mode.LISTENING
+        setStatus(IDLE)
+        if (!ears.isActive) ears.resume()
+    }
+
     // ---------------- Pensar y hablar ----------------
 
     private fun answer(question: String) {
@@ -309,7 +448,8 @@ class RikaService : Service(), Ears.Listener {
         }
     }
 
-    private fun say(text: String) {
+    /** Habla; [then] se hace al terminar (antes de volver a escuchar). */
+    private fun say(text: String, then: (() -> Unit)? = null) {
         val id = ++turn
         main.removeCallbacks(resumeRunnable)
         mode = Mode.SPEAKING
@@ -324,6 +464,7 @@ class RikaService : Service(), Ears.Listener {
                     shutdown()
                     return@post
                 }
+                then?.invoke()
                 mode = Mode.LISTENING
                 setStatus(IDLE)
                 ears.resume()

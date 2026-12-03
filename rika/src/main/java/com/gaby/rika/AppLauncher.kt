@@ -79,9 +79,12 @@ class AppLauncher(private val ctx: Context) {
 
     private fun homeIntent() = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
 
-    /** Abre la app. Llamar en el hilo principal. */
-    fun launch(t: Target): Result {
-        val i = Intent(t.intent).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+    /** Abre la app. Llamar en el hilo principal. [media]: un video o cancion (no reiniciar la app). */
+    fun launch(t: Target, media: Boolean = false): Result {
+        val i = Intent(t.intent).addFlags(
+            if (media) Intent.FLAG_ACTIVITY_NEW_TASK
+            else Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED
+        )
         return try {
             when {
                 MainActivity.visible || CloserService.instance != null -> {
