@@ -170,9 +170,10 @@ class RikaService : Service(), Ears.Listener {
         if (hit.command.isBlank()) listenForQuestion() else handleCommand(hit.command)
     }
 
-    override fun onPartial(text: String) {
-        RikaState.setHeard(text)
-        if (isForRika(text)) warmUp()
+    override fun onSpeech() {
+        if (mode != Mode.LISTENING) return
+        RikaState.setHeard("…")
+        warmUp()
     }
 
     /**
@@ -208,12 +209,12 @@ class RikaService : Service(), Ears.Listener {
         voice.stop()
         mode = Mode.LISTENING
         main.removeCallbacks(resumeRunnable)
-        ears.pause()
+        // El micro sigue abierto: si ya empezaste a decir la pregunta, no se pierde.
         Chime.play(rising = true)
         warmUp()
         setStatus("¿Sí? Te escucho…")
         attentionUntil = SystemClock.elapsedRealtime() + ATTENTION_MS
-        main.postDelayed(resumeRunnable, 350)
+        if (!ears.isActive) ears.resume()
         main.postDelayed({
             if (mode == Mode.LISTENING && SystemClock.elapsedRealtime() >= attentionUntil) setStatus(IDLE)
         }, ATTENTION_MS + 200)
@@ -430,7 +431,6 @@ class RikaService : Service(), Ears.Listener {
                 ++turn
                 voice.stop()
                 Chime.play(rising = true)
-                ears.holdMute(15_000)
                 RikaState.add("Tú: $question")
                 RikaState.add("Rika: ▶ Sigue ${t.spoken}")
                 backToListening()
@@ -500,7 +500,6 @@ class RikaService : Service(), Ears.Listener {
      */
     private fun playLocked(plan: Music.Plan) {
         lockedPlan = plan
-        ears.holdMute(60_000)
         val title = plan.title ?: plan.app.label
         if (plan.videos.isNotEmpty()) {
             RikaState.add("🔒 Celular bloqueado: pongo el video en la pantalla de bloqueo")
@@ -531,7 +530,6 @@ class RikaService : Service(), Ears.Listener {
             playLocked(plan)
             return
         }
-        ears.holdMute(20_000)
         val r = launcher.launch(plan.target, media = true)
         if (r == AppLauncher.Result.FAILED) RikaState.add("⚠ No pude abrir ${plan.app.label}")
         if (r != AppLauncher.Result.OPENED) return
@@ -567,7 +565,6 @@ class RikaService : Service(), Ears.Listener {
         ++turn
         voice.stop()
         Chime.play(rising = key != MediaCmd.Key.PAUSE)
-        if (key != MediaCmd.Key.PAUSE) ears.holdMute(15_000)
         RikaState.add("Tú: $question")
         RikaState.add(
             "Rika: " + when (key) {
@@ -584,7 +581,6 @@ class RikaService : Service(), Ears.Listener {
     private fun mediaVolume(level: MediaCmd.Level, question: String) {
         ++turn
         voice.stop()
-        ears.holdMute(3_000)
         val pct = music.mediaVolume(level)
         RikaState.add("Tú: $question")
         RikaState.add("Rika: 🔊 Volumen al $pct %")

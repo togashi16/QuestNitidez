@@ -46,8 +46,6 @@ class MainActivity : Activity() {
     private lateinit var fishVoice: EditText
     private lateinit var fishModel: EditText
     private lateinit var webSearch: CheckBox
-    private lateinit var muteBeep: CheckBox
-    private lateinit var offlineAsr: CheckBox
     private lateinit var appsStatus: TextView
     private lateinit var lockStatusView: TextView
     private lateinit var lockButton: Button
@@ -63,7 +61,6 @@ class MainActivity : Activity() {
     private lateinit var micLabel: TextView
     private lateinit var earsView: TextView
     private var micTest: MicTest? = null
-    private lateinit var recognizerLabel: TextView
     private val onLevel: (Float) -> Unit = { levelBar.progress = (it * 100).toInt() }
     private val io = Executors.newSingleThreadExecutor()
     private var testVoice: Voice? = null
@@ -237,8 +234,6 @@ class MainActivity : Activity() {
             if (prefs.voiceVolume == 0) "como esté el celular" else "${prefs.voiceVolume} %"
         boostLabel.text = "Refuerzo extra: " + if (prefs.voiceBoost == 0) "sin refuerzo" else "+${prefs.voiceBoost} dB"
         micLabel.text = "Micrófono: ${Mic.nameOf(this, prefs.micDevice)}"
-        recognizerLabel.text = "Reconocedor de voz del micrófono normal: " +
-            prefs.normalRecognizer.let { if (it.isEmpty()) "el del celular" else Ears.serviceName(this, it) }
     }
 
     private fun reloadEars() {
@@ -264,16 +259,16 @@ class MainActivity : Activity() {
                     chosen?.bluetooth == true ->
                         toast("Con micrófono Bluetooth, la música en esos audífonos se oye como llamada mientras Rika escucha.")
                     chosen != null ->
-                        toast("El reconocedor de voz usa ese micrófono cuando Android lo elige (normalmente en cuanto lo conectas).")
+                        toast("Rika usa ese micrófono cuando Android lo deja (normalmente en cuanto lo conectas).")
                 }
             }
             .setNegativeButton("Cancelar", null)
             .show()
     }
 
-    // ---------------- Probar el micrófono normal ----------------
+    // ---------------- Probar el micrófono ----------------
 
-    private fun testNormalMic() = withPermissions { openMicTest() }
+    private fun testMic() = withPermissions { openMicTest() }
 
     private fun openMicTest() {
         val serviceWasOn = RikaService.running
@@ -294,10 +289,10 @@ class MainActivity : Activity() {
         box.addView(phrase)
         box.addView(state)
         box.addView(bar, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(12)).apply { topMargin = dp(12) })
-        box.addView(hint("Cuando veas «Te escucho», di la frase con tu voz normal. Se prueba con cada reconocedor de voz de tu celular."))
+        box.addView(hint("Cuando veas «Te escucho», di la frase con tu voz normal. Rika la graba con el micrófono y Gemini la pasa a texto (usa una consulta de tu cuota)."))
         var done = false
         val dialog = AlertDialog.Builder(this)
-            .setTitle("🧪 Probar el micrófono normal")
+            .setTitle("🧪 Probar el micrófono")
             .setView(box)
             .setCancelable(false)
             .setNegativeButton("Cancelar", null)
@@ -309,13 +304,12 @@ class MainActivity : Activity() {
                 startService(Intent(this, RikaService::class.java).setAction(RikaService.ACTION_RELEASE))
             }
             showSound()
-            offlineAsr.isChecked = prefs.offlineAsr
         }
         dialog.setOnDismissListener { if (!done) close() }
         val t = MicTest(this, prefs, object : MicTest.Ui {
             override fun step(index: Int, total: Int, name: String) {
                 step.text = "Prueba ${index + 1} de $total · $name"
-                state.text = "Abriendo el reconocedor…"
+                state.text = "Abriendo el micrófono…"
             }
 
             override fun status(text: String) { state.text = text }
@@ -436,23 +430,21 @@ class MainActivity : Activity() {
         fishVoice.setText(prefs.fishVoice)
         fishModel.setText(prefs.fishModel)
         webSearch.isChecked = prefs.webSearch
-        muteBeep.isChecked = prefs.muteBeep
-        offlineAsr.isChecked = prefs.offlineAsr
         cityInput.setText(prefs.weatherCity)
         refreshWeather()
     }
 
     private fun saveSettings(notifyService: Boolean) {
         if (!::geminiKey.isInitialized) return
-        val earsChanged = prefs.muteBeep != muteBeep.isChecked || prefs.offlineAsr != offlineAsr.isChecked
+        // Con otra llave o modelo, los oidos vuelven a empezar (y olvidan los avisos de antes).
+        val earsChanged = prefs.geminiKey != geminiKey.text.toString().trim() ||
+            prefs.geminiModel != geminiModel.text.toString().trim()
         prefs.geminiKey = geminiKey.text.toString()
         prefs.geminiModel = geminiModel.text.toString()
         prefs.fishKey = fishKey.text.toString()
         prefs.fishVoice = fishVoice.text.toString()
         prefs.fishModel = fishModel.text.toString()
         prefs.webSearch = webSearch.isChecked
-        prefs.muteBeep = muteBeep.isChecked
-        prefs.offlineAsr = offlineAsr.isChecked
         if (fishVoice.text.toString() != prefs.fishVoice) fishVoice.setText(prefs.fishVoice)
         if (notifyService && earsChanged && RikaService.running) {
             startService(Intent(this, RikaService::class.java).setAction(RikaService.ACTION_RELOAD))
@@ -582,13 +574,13 @@ class MainActivity : Activity() {
         sound.addView(button("🎙 Elegir micrófono") { pickMic() }, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, dp(52)
         ).apply { topMargin = dp(8); bottomMargin = dp(6) })
-        recognizerLabel = label("", 14f, fg).apply { setPadding(0, dp(4), 0, 0) }
-        sound.addView(recognizerLabel)
-        sound.addView(button("🧪 Probar el micrófono normal") { testNormalMic() }, LinearLayout.LayoutParams(
+        sound.addView(label("Rika graba con el micrófono del celular (sin el reconocedor de voz del celular) y Gemini, con tu llave, pasa tu voz a texto.", 14f, fg).apply { setPadding(0, dp(4), 0, 0) })
+        sound.addView(button("🧪 Probar el micrófono") { testMic() }, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, dp(52)
         ).apply { topMargin = dp(6); bottomMargin = dp(6) })
-        sound.addView(hint("Si Rika no te escucha, toca «Probar el micrófono normal»: primero revisa que al micrófono le llegue sonido (si no, te dice qué activar) y luego te pide decir una frase con cada reconocedor de voz de tu celular y se queda con el que te entienda. Debajo de la barrita 🎤 de arriba ves si está escuchando o qué error da."))
+        sound.addView(hint("Si Rika no te escucha, toca «Probar el micrófono»: te pide decir una frase y te muestra lo que entendió (o qué falla: que no le llega sonido, la llave, la cuota o internet). Debajo de la barrita 🎤 de arriba ves si está escuchando o qué error da."))
         sound.addView(hint("Rika contesta en cuanto terminas tu frase (como medio segundo de silencio). Si dejas la frase a medias («pon la canción de…»), te espera un poquito más para que termines."))
+        sound.addView(hint("Ojo: cada frase que oye (tuya, de otra persona o de la tele) se manda a Gemini para pasarla a texto y gasta una consulta de tu cuota; necesita internet. Con la tele o música sin parar solo revisa cada 20 segundos y nunca manda más de 8 frases por minuto."))
         root.addView(sound)
 
         // Llaves
@@ -613,12 +605,6 @@ class MainActivity : Activity() {
         keys.addView(hint("Modelo de voz: ${Prefs.DEFAULT_FISH_MODEL} (recomendado) o s2.1-pro"))
         fishModel = input(Prefs.DEFAULT_FISH_MODEL)
         keys.addView(fishModel)
-
-        keys.addView(section("Oídos"))
-        muteBeep = check("Quitar el pitido del micrófono (silencia multimedia mientras escucha)")
-        keys.addView(muteBeep)
-        offlineAsr = check("Reconocer la voz sin internet (Android 13+, si tu celular lo tiene)")
-        keys.addView(offlineAsr)
 
         val show = check("Mostrar llaves").apply {
             setOnCheckedChangeListener { _, on ->

@@ -8,15 +8,10 @@ class Prefs(ctx: Context) {
     private val sp = ctx.applicationContext.getSharedPreferences("rika", Context.MODE_PRIVATE)
 
     init {
-        // 1.14: ya no hay «solo mi voz» ni micro de Rika: se borra la huella de tu voz y esos ajustes
-        // (las llaves de Gemini y Fish Audio no se tocan).
+        // Ajustes de versiones anteriores que ya no se usan (la huella de voz de la 1.13 y el
+        // reconocedor del celular de la 1.15). Las llaves de Gemini y Fish Audio no se tocan.
         if (OLD_KEYS.any { sp.contains(it) }) {
             sp.edit().apply { OLD_KEYS.forEach { remove(it) } }.apply()
-        }
-        // 1.15: el micro normal vuelve a como venia (el reconocedor del celular, con internet), que
-        // es como te escuchaba bien; si ese falla, Rika prueba sola los demas.
-        if (!sp.getBoolean("mig_mic_115", false)) {
-            sp.edit().putBoolean("offline_asr", false).remove("normal_recognizer").putBoolean("mig_mic_115", true).apply()
         }
     }
 
@@ -44,14 +39,6 @@ class Prefs(ctx: Context) {
     var webSearch: Boolean
         get() = sp.getBoolean("web_search", false)
         set(v) = sp.edit().putBoolean("web_search", v).apply()
-
-    var muteBeep: Boolean
-        get() = sp.getBoolean("mute_beep", true)
-        set(v) = sp.edit().putBoolean("mute_beep", v).apply()
-
-    var offlineAsr: Boolean
-        get() = sp.getBoolean("offline_asr", false)
-        set(v) = sp.edit().putBoolean("offline_asr", v).apply()
 
     /** Ciudad escrita para el clima ("Guadalajara, México"). */
     var weatherCity: String
@@ -87,11 +74,6 @@ class Prefs(ctx: Context) {
         get() = str("mic_device", "")
         set(v) = put("mic_device", v)
 
-    /** Reconocedor para el micro normal que ya te entendio ("" = el del celular). */
-    var normalRecognizer: String
-        get() = str("normal_recognizer", "")
-        set(v) = put("normal_recognizer", v)
-
     /** Las ultimas canciones que sonaron o que pediste (ver [MediaHistory]). */
     var mediaHistory: String
         get() = str("media_history", "[]")
@@ -126,10 +108,10 @@ class Prefs(ctx: Context) {
         const val DEFAULT_FISH_MODEL = "s3-pro"
         const val MAX_BOOST = 12
 
-        /** Ajustes de «solo mi voz» y del micro de Rika (quitados en la 1.14). */
+        /** Ajustes que ya no existen: «solo mi voz» (1.13) y el reconocedor del celular (1.15). */
         private val OLD_KEYS = listOf(
             "mic_gain", "mig_mic_15", "voice_profile", "voice_adapt", "voice_lock", "voice_strict",
-            "own_mic_broken", "pipe_recognizer",
+            "own_mic_broken", "pipe_recognizer", "mute_beep", "offline_asr", "normal_recognizer", "mig_mic_115",
         )
 
         private val hexId = Regex("[0-9a-fA-F]{32}")

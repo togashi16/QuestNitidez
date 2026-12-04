@@ -22,9 +22,6 @@
     <!-- Android 11+: hay que declarar que usamos el reconocedor de voz y la voz del sistema -->
     <queries>
         <intent>
-            <action android:name="android.speech.RecognitionService" />
-        </intent>
-        <intent>
             <action android:name="android.intent.action.TTS_SERVICE" />
         </intent>
         <!-- Ver las apps instaladas para poder abrirlas por voz -->

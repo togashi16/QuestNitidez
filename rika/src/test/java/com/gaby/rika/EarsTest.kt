@@ -33,28 +33,4 @@ class EarsTest {
         assertFalse(Ears.isWakeOnly("Mia qué hora es"))
         assertFalse(Ears.isWakeOnly("qué hora es"))
     }
-
-    @Test
-    fun primeroLosReconocedoresDeGoogle() {
-        val list = listOf(
-            "com.samsung.android.bixby.agent/.Recognizer" to "Samsung",
-            "com.google.android.googlequicksearchbox/com.google.android.voicesearch.serviceapi.GoogleRecognitionService" to "Google",
-            "com.google.android.tts/com.google.android.apps.speech.tts.googletts.service.GoogleTTSRecognitionService" to "Speech Services",
-            "com.samsung.android.bixby.agent/.Recognizer" to "Samsung",
-            "com.otro/.Voz" to "Otro",
-        )
-        val order = Ears.orderServices(list).map { it.second }
-        assertEquals(listOf("Speech Services", "Google", "Samsung", "Otro"), order)
-    }
-
-    @Test
-    fun microNormalPrimeroElQueYaFunciono() {
-        val google = "com.google.android.tts/x.Google"
-        val samsung = "com.samsung.android.bixby.agent/.R"
-        assertEquals(listOf("", google, samsung), Ears.orderNormal("", listOf(google, samsung)))
-        assertEquals(listOf(samsung, "", google), Ears.orderNormal(samsung, listOf(google, samsung)))
-        // Si ya no esta instalado, se ignora.
-        assertEquals(listOf("", google), Ears.orderNormal("com.viejo/.X", listOf(google)))
-        assertEquals(listOf(""), Ears.orderNormal("", emptyList()))
-    }
 }
