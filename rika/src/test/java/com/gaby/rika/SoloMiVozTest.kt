@@ -82,6 +82,43 @@ class SoloMiVozTest {
         assertFalse(CloudEars.buildRequest("QUJD", thinking = false).getJSONObject("generationConfig").has("thinkingConfig"))
     }
 
+    /** Alimenta el detector con [ms] milisegundos de un nivel; devuelve los eventos y cuando pasaron. */
+    private fun Mic.Vad.run(rms: Double, voiced: Boolean, ms: Int, events: MutableList<Pair<Mic.Vad.Event, Int>>, t: IntArray) {
+        repeat(ms / 20) {
+            t[0] += 20
+            feed(rms, voiced, 20)?.let { events += it to t[0] }
+        }
+    }
+
+    @Test
+    fun contestaEnCuantoDejasDeHablarAunqueHayaTele() {
+        val vad = Mic.Vad()
+        val ev = ArrayList<Pair<Mic.Vad.Event, Int>>()
+        val t = intArrayOf(0)
+        vad.run(40.0, false, 1_000, ev, t)          // cuarto en silencio
+        vad.run(3_000.0, true, 1_500, ev, t)        // hablas
+        assertEquals(Mic.Vad.Event.START, ev.single().first)
+        val stop = t[0]
+        vad.run(400.0, true, 2_000, ev, t)          // la tele sigue, mas bajito que tu voz
+        assertEquals(2, ev.size)
+        assertEquals(Mic.Vad.Event.END, ev[1].first)
+        assertTrue("tardó ${ev[1].second - stop} ms", ev[1].second - stop <= Mic.END_MS + 40)
+    }
+
+    @Test
+    fun noTeCortaEnUnaPausaCortitaNiSiBajasUnPocoLaVoz() {
+        val vad = Mic.Vad()
+        val ev = ArrayList<Pair<Mic.Vad.Event, Int>>()
+        val t = intArrayOf(0)
+        vad.run(40.0, false, 1_000, ev, t)
+        vad.run(3_000.0, true, 800, ev, t)
+        vad.run(40.0, false, 300, ev, t)            // respiras
+        vad.run(1_200.0, true, 800, ev, t)          // sigues, un poco mas bajito
+        assertEquals(listOf(Mic.Vad.Event.START), ev.map { it.first })
+        vad.run(40.0, false, 1_000, ev, t)
+        assertEquals(listOf(Mic.Vad.Event.START, Mic.Vad.Event.END), ev.map { it.first })
+    }
+
     @Test
     fun explicaPorQueNoPudo() {
         assertTrue(CloudEars.failure(429, "Resource exhausted", "m").let { !it.fatal && it.why.contains("cuota") })

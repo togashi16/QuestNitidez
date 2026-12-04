@@ -41,6 +41,7 @@ class RikaService : Service(), Ears.Listener {
         private const val CHANNEL = "rika"
         private const val NOTIF_ID = 7
         private const val ATTENTION_MS = 9_000L
+        private const val HOLD_MAX_MS = 6 * 60_000L
         const val IDLE = "Escuchando… di «Mia» y tu pregunta"
 
         @Volatile var running = false
@@ -69,6 +70,16 @@ class RikaService : Service(), Ears.Listener {
     private var stopAfterSpeaking = false
     private var closed = false
     private val resumeRunnable = Runnable { if (mode == Mode.LISTENING) ears.resume() }
+    private val holdTimeout = Runnable { releaseHold() }
+
+    /** Termino (o se abandono) el entrenamiento de tu voz: vuelve a escuchar. */
+    private fun releaseHold() {
+        main.removeCallbacks(holdTimeout)
+        ears.hold(false)
+        ears.reload()
+        setStatus(IDLE)
+        if (mode == Mode.LISTENING) ears.resume()
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -108,18 +119,16 @@ class RikaService : Service(), Ears.Listener {
                 mode = Mode.LISTENING
                 ears.hold(true)
                 setStatus("Entrenando tu voz…")
+                // Si la app se cierra a media prueba y no avisa, Rika no se queda sorda para siempre.
+                main.removeCallbacks(holdTimeout)
+                main.postDelayed(holdTimeout, HOLD_MAX_MS)
             }
             ACTION_MEDIA_UNLOCKED -> lockedPlan?.let {
                 lockedPlan = null
                 // Sin el permiso de abrir apps, la abrio la pantalla de bloqueo.
                 if (AppLauncher.canOpenApps(this)) launchMedia(it, allowLocked = false)
             }
-            ACTION_RELEASE -> {
-                ears.hold(false)
-                ears.reload()
-                setStatus(IDLE)
-                if (mode == Mode.LISTENING) ears.resume()
-            }
+            ACTION_RELEASE -> releaseHold()
             else -> if (mode == Mode.LISTENING) { setStatus(IDLE); ears.resume() }
         }
         return START_STICKY
@@ -187,12 +196,14 @@ class RikaService : Service(), Ears.Listener {
         ++turn
         voice.stop()
         mode = Mode.LISTENING
-        ears.pause()
+        main.removeCallbacks(resumeRunnable)
+        // Con el micro de Rika no se apaga nada: si ya estas diciendo la pregunta, no se pierde.
+        val keepMic = ears.listensWithOwnMic
+        if (!keepMic) ears.pause()
         Chime.play(rising = true)
         setStatus("¿Sí? Te escucho…")
         attentionUntil = SystemClock.elapsedRealtime() + ATTENTION_MS
-        main.removeCallbacks(resumeRunnable)
-        main.postDelayed(resumeRunnable, 350)
+        if (!keepMic) main.postDelayed(resumeRunnable, 350)
         main.postDelayed({
             if (mode == Mode.LISTENING && SystemClock.elapsedRealtime() >= attentionUntil) setStatus(IDLE)
         }, ATTENTION_MS + 200)

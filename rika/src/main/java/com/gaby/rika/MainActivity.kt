@@ -115,7 +115,14 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
-        trainer?.cancel()
+        trainer?.let {
+            // Se cerro la app a media prueba de voz: que Rika vuelva a escuchar.
+            it.cancel()
+            if (RikaService.running) try {
+                startService(Intent(this, RikaService::class.java).setAction(RikaService.ACTION_RELEASE))
+            } catch (_: Exception) {
+            }
+        }
         trainer = null
         io.shutdown()
         testVoice?.release()

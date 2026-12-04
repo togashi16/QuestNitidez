@@ -66,6 +66,7 @@ class Mic(
         var loud = 0
         var voiced = 0
         var endedAt = 0L
+        var preroll = 0   // muestras de antes de que se detectara tu voz
         var heard = false // ya paso por el tubo (no se le vuelve a pasar al reconocedor)
 
         fun append(f: ShortArray, n: Int) {
@@ -227,8 +228,18 @@ class Mic(
     private fun summary(u: Utt, ended: Boolean): Utterance {
         val voice = if (analyzeVoice) try { Voiceprint.analyze(u.pcm, u.size) } catch (_: Exception) { null } else null
         val ratio = if (u.loud > 0) u.voiced.toFloat() / u.loud else 0f
-        val audio = if (keepAudio && ended) u.pcm.copyOf(u.size) else null
+        val audio = if (keepAudio && ended) trimmed(u) else null
         return Utterance(u.id, u.speechMs, ratio, voice, ended, audio)
+    }
+
+    /**
+     * Para Gemini: sin el silencio de antes y de despues (menos que subir, contesta antes).
+     * Deja 0,4 s antes de que se detectara tu voz y 0,25 s despues de que terminaste.
+     */
+    private fun trimmed(u: Utt): ShortArray {
+        val from = (u.preroll - RATE * 4 / 10).coerceIn(0, u.size)
+        val to = (u.size - RATE * (END_MS - 250) / 1000).coerceIn(from, u.size)
+        return u.pcm.copyOfRange(from, if (to - from >= RATE / 4) to else u.size)
     }
 
     private fun closeWriteLocked() {
@@ -332,6 +343,7 @@ class Mic(
                     u.speechMs = vad.loudMs
                     u.loud = vad.loudMs / 20
                     u.voiced = vad.voicedMs / 20
+                    u.preroll = u.size
                     ring.clear()
                     current = u
                     started = u.id
@@ -377,11 +389,19 @@ class Mic(
         private var floor = 60.0
         private var quietMs = 0
         private var speechMs = 0
+        private var peak = 0.0
 
         fun threshold() = maxOf(floor * 3.0, MIN_THRESHOLD)
 
         fun feed(rms: Double, voiced: Boolean, ms: Int): Event? {
-            if (rms > threshold()) {
+            val loud = rms > threshold()
+            if (speaking) {
+                // Que tan fuerte vienes hablando (baja despacito si hablas mas bajo).
+                peak = if (voiced && rms > peak) rms else peak * PEAK_DECAY
+            }
+            // Mientras hablas, lo que quede muy por debajo de tu voz (la tele, ruido) ya cuenta como silencio:
+            // asi Rika contesta en cuanto TU dejas de hablar.
+            if (loud && (!speaking || rms >= peak * YOUR_VOICE)) {
                 loudMs += ms
                 if (voiced) voicedMs += ms
                 quietMs = 0
@@ -400,11 +420,13 @@ class Mic(
                 } else if (loudMs >= START_MS && voicedMs >= VOICED_MS) {
                     speaking = true
                     speechMs = loudMs
+                    peak = rms
                     return Event.START
                 }
             } else {
                 quietMs += ms
-                floor = if (rms < floor) floor * 0.9 + rms * 0.1 else floor * 0.99 + rms * 0.01
+                floor = if (loud) floor * 0.999 + rms * 0.001
+                else if (rms < floor) floor * 0.9 + rms * 0.1 else floor * 0.99 + rms * 0.01
                 floor = floor.coerceAtLeast(15.0)
                 if (!speaking && quietMs >= 100) {
                     loudMs = 0
@@ -434,7 +456,9 @@ class Mic(
         private const val MIN_THRESHOLD = 150.0
         private const val START_MS = 200
         private const val VOICED_MS = 60
-        const val END_MS = 700                   // silencio para saber que terminaste
+        const val END_MS = 600                   // silencio para saber que terminaste
+        private const val YOUR_VOICE = 0.25      // -12 dB: mas bajo que eso ya no es tu voz
+        private const val PEAK_DECAY = 0.998     // por cada 20 ms
         private const val MAX_SPEECH_MS = 15_000
 
         /** Hilo para sacar la huella de voz sin trabar el micro. */

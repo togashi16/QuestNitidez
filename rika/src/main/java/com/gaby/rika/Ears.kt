@@ -69,6 +69,11 @@ class Ears(private val ctx: Context, private val prefs: Prefs, private val liste
     private var loudAt = 0L
     private var endOfSpeechAt = 0L
     private var rmsFloor = 0f
+    private var lastRmsAt = 0L
+    private var spokeMs = 0L        // cuanto has hablado en esta escucha (segun el volumen)
+    private var askedFinal = false  // ya se le pidio al reconocedor su resultado (dejaste de hablar)
+    private var normalErrors = 0    // errores seguidos del reconocedor normal (para avisar)
+    private var micStoppedAt = 0L   // el micro de Rika se acaba de soltar
 
     // ---- Micro de Rika
     private var own = false
@@ -110,22 +115,49 @@ class Ears(private val ctx: Context, private val prefs: Prefs, private val liste
         }
     }
 
-    /** Modo normal: revisa cada 0,1 s si ya dejaste de hablar para contestar de inmediato. */
+    /**
+     * Modo normal: revisa cada 0,1 s si ya dejaste de hablar para contestar de inmediato. Si lo
+     * que va oyendo es para Rika, contesta con eso; si no (o el reconocedor no muestra lo que va
+     * oyendo), le pide su resultado final en ese momento en vez de esperar a que se decida solo.
+     */
     private val endpointCheck = object : Runnable {
         override fun run() {
-            if (!active || own || lastPartial.isBlank()) return
+            if (!active || own) return
             val now = SystemClock.elapsedRealtime()
-            val stable = now - partialAt
             val quiet = now - loudAt
-            val forRika = listener.isForRika(lastPartial)
-            val finish = if (forRika) {
-                (stable >= QUIET_MS && quiet >= QUIET_MS) || stable >= STABLE_MS ||
-                    (endOfSpeechAt >= partialAt && now - endOfSpeechAt >= FINAL_WAIT_MS)
-            } else {
-                stable >= OTHER_WAIT_MS
+            val spoke = spokeMs >= SPOKE_MS
+            if (lastPartial.isNotBlank()) {
+                val stable = now - partialAt
+                if (listener.isForRika(lastPartial)) {
+                    if ((stable >= QUIET_MS && quiet >= QUIET_MS) || stable >= STABLE_MS ||
+                        (endOfSpeechAt >= partialAt && now - endOfSpeechAt >= FINAL_WAIT_MS)
+                    ) {
+                        finishFromPartial()
+                        return
+                    }
+                } else if (stable >= OTHER_WAIT_MS) {
+                    finishFromPartial()
+                    return
+                } else if (spoke && quiet >= QUIET_MS && stable >= QUIET_MS) {
+                    askFinal()
+                }
+            } else if (spoke && quiet >= QUIET_MS) {
+                askFinal()
             }
-            if (finish) finishFromPartial() else main.postDelayed(this, 100)
+            if (spoke || lastPartial.isNotBlank()) main.postDelayed(this, 100)
         }
+    }
+
+    /** Dejaste de hablar: el reconocedor da ya su resultado (con todas sus alternativas). */
+    private fun askFinal() {
+        if (askedFinal) return
+        askedFinal = true
+        val started = sessionStart
+        try { sr?.stopListening() } catch (_: Exception) {}
+        // Si aun asi no contesta, se usa lo que llevaba oido.
+        main.postDelayed({
+            if (active && !own && sessionStart == started && lastPartial.isNotBlank()) finishFromPartial()
+        }, FINAL_GRACE_MS)
     }
 
     private val ownWatchdog = Runnable {
@@ -150,6 +182,9 @@ class Ears(private val ctx: Context, private val prefs: Prefs, private val liste
     }
 
     val isActive get() = active
+
+    /** Rika escucha con su propio micro (lo puede dejar encendido mientras suena el «ding»). */
+    val listensWithOwnMic get() = active && own
 
 
     /** No silenciar multimedia por un rato (Rika acaba de poner musica). */
@@ -186,7 +221,12 @@ class Ears(private val ctx: Context, private val prefs: Prefs, private val liste
         main.removeCallbacks(musicWatch)
         main.postDelayed(musicWatch, 1000)
         own = useOwnMic()
-        if (own) startOwn() else startSession()
+        when {
+            own -> startOwn()
+            // Recien se solto el micro de Rika: un momentito para que el reconocedor lo encuentre libre.
+            SystemClock.elapsedRealtime() - micStoppedAt < MIC_RELEASE_MS -> restart(MIC_RELEASE_MS)
+            else -> startSession()
+        }
         showInfo()
         // Una frase que Gemini termino de pasar a texto justo cuando Rika no escuchaba (p. ej. tras el «¿Sí?»).
         cloudWaiting?.let { (text, at) ->
@@ -208,16 +248,26 @@ class Ears(private val ctx: Context, private val prefs: Prefs, private val liste
         try { sr?.cancel() } catch (_: Exception) {}
         closeOwn()
         endedEarly.clear()
-        mic?.stop()
+        stopMic()
         RikaState.setLevel(0f)
         unmute()
     }
 
+    private fun stopMic() {
+        mic?.let {
+            if (it.isRunning) micStoppedAt = SystemClock.elapsedRealtime()
+            it.stop()
+        }
+    }
+
     /** Ajustes cambiaron: se crea un reconocedor nuevo. */
     fun reload() {
+        held = false // los ajustes se cambian fuera del entrenamiento: nunca se queda sorda por eso
         onDeviceFailed = false
         ownOff = false
         deaf = 0; errors = 0; starved = 0
+        quickFails = 0; clientErrors = 0; normalErrors = 0
+        cloudFails = 0
         val was = active
         pause()
         destroyRecognizer()
@@ -271,6 +321,8 @@ class Ears(private val ctx: Context, private val prefs: Prefs, private val liste
         try {
             lastPartial = ""
             endOfSpeechAt = 0
+            spokeMs = 0
+            askedFinal = false
             val r = recognizer(ownMode = false)
             syncMute()
             sessionStart = SystemClock.elapsedRealtime()
@@ -329,7 +381,19 @@ class Ears(private val ctx: Context, private val prefs: Prefs, private val liste
             RikaState.setLevel(((rmsdB + 2f) / 12f).coerceIn(0f, 1f))
             // Fondo aprendido: lo que pase de el por 4 dB es que sigues hablando.
             rmsFloor = if (rmsdB < rmsFloor) rmsFloor * 0.7f + rmsdB * 0.3f else rmsFloor * 0.995f + rmsdB * 0.005f
-            if (rmsdB > rmsFloor + 4f) loudAt = SystemClock.elapsedRealtime()
+            val now = SystemClock.elapsedRealtime()
+            val dt = (now - lastRmsAt).coerceIn(0L, 100L)
+            lastRmsAt = now
+            if (rmsdB > rmsFloor + 4f) {
+                loudAt = now
+                val was = spokeMs
+                spokeMs += dt
+                // Empezaste a hablar: se vigila cuando terminas (aunque el reconocedor no muestre nada).
+                if (was < SPOKE_MS && spokeMs >= SPOKE_MS && lastPartial.isBlank() && active && !own) {
+                    main.removeCallbacks(endpointCheck)
+                    main.postDelayed(endpointCheck, 100)
+                }
+            }
         }
 
         override fun onBufferReceived(buffer: ByteArray?) {}
@@ -357,6 +421,7 @@ class Ears(private val ctx: Context, private val prefs: Prefs, private val liste
             if (!active) return
             quickFails = 0
             clientErrors = 0
+            normalErrors = 0
             val list = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                 ?.map { it.trim() }?.filter { it.isNotBlank() }.orEmpty()
             val heard = list.ifEmpty { listOfNotNull(lastPartial.trim().ifBlank { null }) }
@@ -376,6 +441,12 @@ class Ears(private val ctx: Context, private val prefs: Prefs, private val liste
             }
             val lasted = SystemClock.elapsedRealtime() - sessionStart
             if (error != SpeechRecognizer.ERROR_CLIENT) clientErrors = 0
+            if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
+                normalErrors = 0
+            } else if (++normalErrors == 6) {
+                // Que se vea en la conversacion por que no te oye (y sigue reintentando solo).
+                listener.onEarsProblem("El reconocedor de voz del celular no me deja escuchar (${errorName(error)}). Sigo intentando.", fatal = false)
+            }
             when (error) {
                 SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> {
                     // Silencio: normal. Si falla al instante muchas veces, se espera un poco.
@@ -727,7 +798,7 @@ class Ears(private val ctx: Context, private val prefs: Prefs, private val liste
         ownOff = true
         val lock = lockOn()
         closeOwn()
-        mic?.stop()
+        stopMic()
         mic = null
         own = false
         RikaState.setLevel(0f)
@@ -737,7 +808,7 @@ class Ears(private val ctx: Context, private val prefs: Prefs, private val liste
             fatal = false
         )
         showInfo()
-        if (active) startSession()
+        if (active) restart(MIC_RELEASE_MS)
     }
 
     // ================================================================ Pitido
@@ -776,12 +847,27 @@ class Ears(private val ctx: Context, private val prefs: Prefs, private val liste
     }
 
     companion object {
-        private const val QUIET_MS = 700L          // silencio para contestar
-        private const val STABLE_MS = 1_300L       // el texto ya no cambia: terminaste
-        private const val FINAL_WAIT_MS = 350L     // tras el fin de voz, lo que se espera el resultado final
+        private const val QUIET_MS = 600L          // silencio para contestar
+        private const val STABLE_MS = 1_100L       // el texto ya no cambia: terminaste
+        private const val FINAL_WAIT_MS = 250L     // tras el fin de voz, lo que se espera el resultado final
         private const val OTHER_WAIT_MS = 3_500L   // frases que no son para Rika: sin prisa
-        private const val OWN_FINAL_FOR_RIKA_MS = 600L
+        private const val SPOKE_MS = 300L          // tanto volumen de voz = hablaste
+        private const val FINAL_GRACE_MS = 1_200L  // tras pedir el resultado, lo que se le espera
+        private const val MIC_RELEASE_MS = 400L
+        private const val OWN_FINAL_FOR_RIKA_MS = 500L
         private const val OWN_FINAL_MS = 1_500L
+
+        fun errorName(error: Int): String = when (error) {
+            SpeechRecognizer.ERROR_AUDIO -> "otra app está usando el micrófono"
+            SpeechRecognizer.ERROR_CLIENT -> "error del cliente"
+            SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "sin permiso de micrófono"
+            SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "sin internet"
+            SpeechRecognizer.ERROR_SERVER -> "falla del servidor de voz"
+            SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "el reconocedor está ocupado"
+            SpeechRecognizer.ERROR_TOO_MANY_REQUESTS -> "demasiadas peticiones"
+            SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED, SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE -> "no tiene español"
+            else -> "error $error"
+        }
         private const val CLOUD_MIN_MS = 250          // menos que esto no es una palabra
         private const val CLOUD_PER_MINUTE = 10       // tope de frases a Gemini por minuto
         private const val CLOUD_KEEP_MS = 4_000L
