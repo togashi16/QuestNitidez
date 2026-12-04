@@ -1,8 +1,10 @@
 package com.gaby.rika
 
 import android.annotation.SuppressLint
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.os.Build
@@ -12,9 +14,11 @@ import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.speech.RecognitionListener
+import android.speech.RecognitionService
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import java.util.Locale
+import java.util.concurrent.Executors
 
 /**
  * Los "oidos" de Rika. Todo corre en el hilo principal (asi lo exige SpeechRecognizer).
@@ -24,6 +28,8 @@ import java.util.Locale
  *  - Micro de Rika (Android 13+, para «solo mi voz» o mas sensibilidad): Rika graba ella misma,
  *    detecta cuando hablas y solo entonces le pasa tu frase al reconocedor. Al terminar compara
  *    la frase con tu huella de voz y, si no eres tu, la ignora.
+ *    Si el reconocedor del celular no acepta el micro de Rika, con «solo mi voz» Gemini pasa a
+ *    texto tus frases (solo las que tienen tu voz): ver [CloudEars].
  *
  * En las dos, en cuanto dejas de hablar (~0,7 s) contesta, sin esperar a que el reconocedor se
  * decida solo.
@@ -77,6 +83,11 @@ class Ears(private val ctx: Context, private val prefs: Prefs, private val liste
     private var errors = 0
     private var starved = 0
     private var busyRetryFor = -1
+
+    // ---- Gemini pasa tu voz a texto
+    private val cloudTimes = ArrayDeque<Long>()
+    private var cloudFails = 0
+    private var cloudWaiting: Pair<String, Long>? = null // llego mientras Rika no escuchaba
 
     private class OwnSession(val id: Int, val startedAt: Long) {
         var results: List<String>? = null
@@ -177,6 +188,11 @@ class Ears(private val ctx: Context, private val prefs: Prefs, private val liste
         own = useOwnMic()
         if (own) startOwn() else startSession()
         showInfo()
+        // Una frase que Gemini termino de pasar a texto justo cuando Rika no escuchaba (p. ej. tras el «¿Sí?»).
+        cloudWaiting?.let { (text, at) ->
+            cloudWaiting = null
+            if (own && cloud() && SystemClock.elapsedRealtime() - at < CLOUD_KEEP_MS) main.post { if (active) listener.onHeard(listOf(text)) }
+        }
     }
 
     fun pause() {
@@ -224,12 +240,20 @@ class Ears(private val ctx: Context, private val prefs: Prefs, private val liste
 
     private fun lockOn() = Mic.canBoost() && prefs.voiceLock && prefs.voiceProfile.isNotBlank()
 
-    /** Rika graba ella misma (Android 13+): para «solo mi voz» o para subir la sensibilidad. */
-    private fun useOwnMic() = Mic.canBoost() && !ownOff && !prefs.ownMicBroken && (lockOn() || prefs.micGain > 10)
+    /** El reconocedor del celular no acepta el micro de Rika: tus frases las pasa a texto Gemini. */
+    private fun cloud() = prefs.pipeRecognizer == Prefs.PIPE_GEMINI
+
+    /**
+     * Rika graba ella misma (Android 13+): para «solo mi voz» o para subir la sensibilidad (esto
+     * ultimo no con Gemini: le mandaria todo lo que oye).
+     */
+    private fun useOwnMic() = Mic.canBoost() && !ownOff && !prefs.ownMicBroken &&
+        (lockOn() || (prefs.micGain > 10 && !cloud()))
 
     private fun showInfo(extra: String = "") {
         val base = when {
             !active -> ""
+            own && lockOn() && cloud() -> "🔒 Solo tu voz (exigencia ${strictName(prefs.voiceStrict)}) · Gemini la pasa a texto"
             own && lockOn() -> "🔒 Solo tu voz (exigencia ${strictName(prefs.voiceStrict)})"
             own -> "🎙 Micrófono de Rika ×" + String.format(Locale("es"), "%.1f", prefs.micGain / 10f)
             else -> "🎙 Micrófono normal"
@@ -267,7 +291,7 @@ class Ears(private val ctx: Context, private val prefs: Prefs, private val liste
     private fun recognizer(ownMode: Boolean): SpeechRecognizer {
         sr?.let { if (srOwn == ownMode) return it }
         destroyRecognizer()
-        val r = newRecognizer(ctx, prefs, onDeviceFailed)
+        val r = if (ownMode) pipeRecognizer(ctx, prefs) else newRecognizer(ctx, prefs, onDeviceFailed)
         r.setRecognitionListener(if (ownMode) ownCallbacks else callbacks)
         srOwn = ownMode
         sr = r
@@ -405,7 +429,7 @@ class Ears(private val ctx: Context, private val prefs: Prefs, private val liste
 
     private fun startOwn() {
         profile = Voiceprint.decode(prefs.voiceProfile) + Voiceprint.decode(prefs.voiceAdapt)
-        val m = mic ?: Mic(ctx, prefs, eventsFor(++micGen), analyzeVoice = lockOn()).also { mic = it }
+        val m = mic ?: Mic(ctx, prefs, eventsFor(++micGen), analyzeVoice = lockOn(), keepAudio = cloud()).also { mic = it }
         if (!m.isRunning && !m.start()) {
             fallBack("No pude abrir el micrófono de Rika; uso el normal.", persist = false)
             return
@@ -415,7 +439,7 @@ class Ears(private val ctx: Context, private val prefs: Prefs, private val liste
 
     private fun eventsFor(gen: Int) = object : Mic.Events {
         override fun onSpeechStart(id: Int) {
-            main.post { if (gen == micGen && active && own && session == null) startOwnSession() }
+            main.post { if (gen == micGen && active && own && session == null && !cloud()) startOwnSession() }
         }
 
         override fun onUtterance(u: Mic.Utterance) {
@@ -457,6 +481,10 @@ class Ears(private val ctx: Context, private val prefs: Prefs, private val liste
     }
 
     private fun ownUtterance(u: Mic.Utterance) {
+        if (cloud()) {
+            cloudUtterance(u)
+            return
+        }
         val s = session
         if (s != null && s.id == u.id) {
             if (u.ended || s.utt == null) s.utt = u
@@ -613,6 +641,73 @@ class Ears(private val ctx: Context, private val prefs: Prefs, private val liste
         }
     }
 
+    // ================================================================ Gemini pasa tu voz a texto
+
+    /** Terminaste una frase: si es tu voz, Gemini la pasa a texto. Las de otros ni se mandan. */
+    private fun cloudUtterance(u: Mic.Utterance) {
+        if (!u.ended || !lockOn()) return
+        val pcm = u.pcm ?: return
+        if (u.speechMs < CLOUD_MIN_MS || u.voicedRatio < 0.2f) return // un golpe o un ruidito
+        val th = Voiceprint.threshold(prefs.voiceStrict)
+        val needed = Voiceprint.similarity(th)
+        val v = u.voice
+        if (v != null) {
+            val score = Voiceprint.score(profile, v)
+            val sim = Voiceprint.similarity(score)
+            if (score > th) {
+                showInfo("otra voz ✖ $sim % (pido $needed %)")
+                return
+            }
+            showInfo("tu voz ✔ $sim %")
+        }
+        val now = SystemClock.elapsedRealtime()
+        while (cloudTimes.isNotEmpty() && now - cloudTimes.first() > 60_000) cloudTimes.removeFirst()
+        if (cloudTimes.size >= CLOUD_PER_MINUTE) {
+            showInfo("muchas frases seguidas: espero un momento")
+            return
+        }
+        cloudTimes.addLast(now)
+        val gen = micGen
+        val gain = mic?.gain ?: (prefs.micGain / 10f)
+        cloudPool.execute {
+            val r = try {
+                CloudEars.transcribe(prefs, pcm, gain)
+            } catch (e: Exception) {
+                CloudEars.Result.Failed(e.javaClass.simpleName, network = true, fatal = false)
+            }
+            main.post { if (gen == micGen && own && cloud()) cloudResult(r, v, needed) }
+        }
+    }
+
+    private fun cloudResult(r: CloudEars.Result, v: Voiceprint.Sample?, needed: Int) {
+        when (r) {
+            is CloudEars.Result.Text -> {
+                cloudFails = 0
+                val text = r.text
+                if (text.isBlank()) return
+                if (v == null && Wake.norm(text).split(" ").size > 2) {
+                    // Muy corta para sacar la huella y no era solo el nombre: no se acepta.
+                    if (active) listener.onNotYourVoice(text, -1, needed)
+                    return
+                }
+                v?.let {
+                    val th = Voiceprint.threshold(prefs.voiceStrict)
+                    adapt(it, Voiceprint.score(profile, it), th)
+                }
+                if (active) listener.onHeard(listOf(text)) else cloudWaiting = text to SystemClock.elapsedRealtime()
+            }
+            is CloudEars.Result.Failed -> {
+                cloudFails++
+                if (r.fatal || cloudFails >= 3) {
+                    cloudFails = 0
+                    if (active) fallBack("Gemini no pudo pasar tu voz a texto (${r.why}); volví al micrófono normal por ahora.", persist = false)
+                } else if (cloudFails == 1) {
+                    listener.onEarsProblem("Gemini no pudo pasar tu frase a texto (${r.why}). Repítela, porfa.", fatal = false)
+                }
+            }
+        }
+    }
+
     /** Cierra la escucha actual del micro de Rika (sin apagar el micro). */
     private fun closeOwn(keep: Boolean = false): Mic.PipeStats {
         main.removeCallbacks(ownWatchdog)
@@ -655,12 +750,15 @@ class Ears(private val ctx: Context, private val prefs: Prefs, private val liste
     private fun syncMute() {
         val othersPlaying = try { am.isMusicActive } catch (_: Exception) { false } ||
             SystemClock.elapsedRealtime() < muteHoldUntil
-        if (weMuted && (othersPlaying || !prefs.muteBeep)) unmute()
+        if (weMuted && (othersPlaying || !prefs.muteBeep || noBeep())) unmute()
         else if (!weMuted && !othersPlaying) mute()
     }
 
+    /** Con Gemini no hay reconocedor que pite: no hace falta silenciar nada. */
+    private fun noBeep() = active && own && cloud()
+
     private fun mute() {
-        if (!prefs.muteBeep || weMuted) return
+        if (!prefs.muteBeep || weMuted || noBeep()) return
         try {
             if (!am.isStreamMute(AudioManager.STREAM_MUSIC)) {
                 prefs.mutedByRika = true
@@ -684,6 +782,12 @@ class Ears(private val ctx: Context, private val prefs: Prefs, private val liste
         private const val OTHER_WAIT_MS = 3_500L   // frases que no son para Rika: sin prisa
         private const val OWN_FINAL_FOR_RIKA_MS = 600L
         private const val OWN_FINAL_MS = 1_500L
+        private const val CLOUD_MIN_MS = 250          // menos que esto no es una palabra
+        private const val CLOUD_PER_MINUTE = 10       // tope de frases a Gemini por minuto
+        private const val CLOUD_KEEP_MS = 4_000L
+
+        /** Un solo hilo: las frases se pasan a texto en orden. */
+        private val cloudPool = Executors.newSingleThreadExecutor { r -> Thread(r, "rika-gemini-oye").apply { isDaemon = true } }
 
         fun strictName(level: Int) = when (level) {
             1 -> "muy baja"
@@ -698,6 +802,64 @@ class Ears(private val ctx: Context, private val prefs: Prefs, private val liste
                 SpeechRecognizer.isOnDeviceRecognitionAvailable(ctx)
             return if (onDevice && Build.VERSION.SDK_INT >= 33) SpeechRecognizer.createOnDeviceSpeechRecognizer(ctx)
             else SpeechRecognizer.createSpeechRecognizer(ctx)
+        }
+
+        /**
+         * Un reconocedor por su nombre: "" el normal del celular, [Prefs.PIPE_ON_DEVICE] el que
+         * funciona sin internet o uno instalado ("paquete/clase"). Lanza excepcion si no se puede.
+         */
+        fun createRecognizer(ctx: Context, key: String): SpeechRecognizer = when (key) {
+            "" -> SpeechRecognizer.createSpeechRecognizer(ctx)
+            Prefs.PIPE_ON_DEVICE -> if (Build.VERSION.SDK_INT >= 33) SpeechRecognizer.createOnDeviceSpeechRecognizer(ctx)
+            else throw UnsupportedOperationException("sin reconocedor en el celular")
+            else -> SpeechRecognizer.createSpeechRecognizer(
+                ctx, ComponentName.unflattenFromString(key) ?: throw IllegalArgumentException(key)
+            )
+        }
+
+        /** El reconocedor que la prueba de «entrenar mi voz» vio que si acepta el micro de Rika. */
+        fun pipeRecognizer(ctx: Context, prefs: Prefs): SpeechRecognizer {
+            val key = prefs.pipeRecognizer
+            val usable = when (key) {
+                "", Prefs.PIPE_GEMINI -> false
+                Prefs.PIPE_ON_DEVICE -> Build.VERSION.SDK_INT >= 33 && SpeechRecognizer.isOnDeviceRecognitionAvailable(ctx)
+                else -> recognitionServices(ctx).any { it.first == key } // sigue instalado
+            }
+            if (usable) try { return createRecognizer(ctx, key) } catch (_: Exception) {}
+            return newRecognizer(ctx, prefs)
+        }
+
+        /** Los reconocedores de voz instalados ("paquete/clase" y nombre), los de Google primero. */
+        fun recognitionServices(ctx: Context): List<Pair<String, String>> {
+            val pm = ctx.packageManager
+            val intent = Intent(RecognitionService.SERVICE_INTERFACE)
+            val list = try {
+                if (Build.VERSION.SDK_INT >= 33) pm.queryIntentServices(intent, PackageManager.ResolveInfoFlags.of(0))
+                else @Suppress("DEPRECATION") pm.queryIntentServices(intent, 0)
+            } catch (_: Exception) {
+                emptyList()
+            }
+            val found = list.mapNotNull { ri ->
+                val si = ri.serviceInfo ?: return@mapNotNull null
+                val name = try { ri.loadLabel(pm)?.toString() } catch (_: Exception) { null }
+                ComponentName(si.packageName, si.name).flattenToString() to (name?.ifBlank { null } ?: si.packageName)
+            }
+            return orderServices(found)
+        }
+
+        /** Primero los de Google (los que mas suelen aceptar el audio de otra app), sin repetir. */
+        fun orderServices(list: List<Pair<String, String>>): List<Pair<String, String>> {
+            val preferred = listOf("com.google.android.tts", "com.google.android.as", "com.google.android.googlequicksearchbox")
+            fun rank(key: String) = preferred.indexOf(key.substringBefore('/')).let { if (it < 0) preferred.size else it }
+            return list.distinctBy { it.first }.sortedBy { rank(it.first) }
+        }
+
+        /** Quien pasa tu voz a texto con el micro de Rika, para mostrarlo en la app. */
+        fun pipeName(ctx: Context, prefs: Prefs): String = when (val key = prefs.pipeRecognizer) {
+            "" -> "el reconocedor de voz del celular"
+            Prefs.PIPE_ON_DEVICE -> "el reconocedor sin internet del celular"
+            Prefs.PIPE_GEMINI -> "Gemini (con tu llave)"
+            else -> recognitionServices(ctx).firstOrNull { it.first == key }?.second ?: "el reconocedor de voz del celular"
         }
 
         /** Pedido al reconocedor; con [audio], escucha ese tubo en vez del microfono (Android 13+). */

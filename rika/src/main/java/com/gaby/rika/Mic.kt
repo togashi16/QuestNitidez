@@ -27,7 +27,13 @@ import kotlin.math.tanh
  * Cada frase se le pasa al reconocedor de Google por un "tubo" (solo mientras hablas: el ruido y
  * el silencio no se mandan) y se guarda para sacar la huella de la voz ([Voiceprint]).
  */
-class Mic(private val ctx: Context, prefs: Prefs, private val events: Events, private val analyzeVoice: Boolean) {
+class Mic(
+    private val ctx: Context,
+    prefs: Prefs,
+    private val events: Events,
+    private val analyzeVoice: Boolean,
+    private val keepAudio: Boolean = false,
+) {
 
     interface Events {
         /** Empezaste a hablar (lo llama el hilo del micro). */
@@ -37,8 +43,18 @@ class Mic(private val ctx: Context, prefs: Prefs, private val events: Events, pr
         fun onUtterance(u: Utterance)
     }
 
-    /** Una frase: cuanto hablaste, que tanto sono a voz (y no a ruido) y su huella. */
-    class Utterance(val id: Int, val speechMs: Int, val voicedRatio: Float, val voice: Voiceprint.Sample?, val ended: Boolean)
+    /**
+     * Una frase: cuanto hablaste, que tanto sono a voz (y no a ruido) y su huella. Con [keepAudio],
+     * al terminar trae tambien el audio ([pcm], sin amplificar) para pasarlo a texto con Gemini.
+     */
+    class Utterance(
+        val id: Int,
+        val speechMs: Int,
+        val voicedRatio: Float,
+        val voice: Voiceprint.Sample?,
+        val ended: Boolean,
+        val pcm: ShortArray? = null,
+    )
 
     /** Cuanto audio se llevo el reconocedor y cuanto se quedo sin leer. */
     class PipeStats(val written: Long, val unread: Long)
@@ -60,7 +76,8 @@ class Mic(private val ctx: Context, prefs: Prefs, private val events: Events, pr
         }
     }
 
-    private val gain = prefs.micGain / 10f
+    /** Lo que se sube el volumen de tu voz (la sensibilidad). */
+    val gain = prefs.micGain / 10f
     private val deviceKey = prefs.micDevice
     private val lock = Any()
     private var rec: AudioRecord? = null
@@ -210,7 +227,8 @@ class Mic(private val ctx: Context, prefs: Prefs, private val events: Events, pr
     private fun summary(u: Utt, ended: Boolean): Utterance {
         val voice = if (analyzeVoice) try { Voiceprint.analyze(u.pcm, u.size) } catch (_: Exception) { null } else null
         val ratio = if (u.loud > 0) u.voiced.toFloat() / u.loud else 0f
-        return Utterance(u.id, u.speechMs, ratio, voice, ended)
+        val audio = if (keepAudio && ended) u.pcm.copyOf(u.size) else null
+        return Utterance(u.id, u.speechMs, ratio, voice, ended, audio)
     }
 
     private fun closeWriteLocked() {

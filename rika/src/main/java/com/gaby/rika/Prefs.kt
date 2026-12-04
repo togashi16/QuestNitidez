@@ -112,6 +112,15 @@ class Prefs(ctx: Context) {
         get() = sp.getBoolean("own_mic_broken", false)
         set(v) = sp.edit().putBoolean("own_mic_broken", v).apply()
 
+    /**
+     * Quien pasa a texto lo que oye el micro de Rika (lo elige la prueba al entrenar tu voz):
+     * "" = el reconocedor normal del celular, [PIPE_ON_DEVICE], [PIPE_GEMINI] o el nombre de un
+     * reconocedor instalado (p. ej. el de Google).
+     */
+    var pipeRecognizer: String
+        get() = str("pipe_recognizer", "")
+        set(v) = put("pipe_recognizer", v)
+
     /** Ultima app de musica que pediste por nombre (para "pon Despacito" sin decir donde). */
     var lastPlayer: String
         get() = str("last_player", "")
@@ -141,6 +150,8 @@ class Prefs(ctx: Context) {
         const val DEFAULT_FISH_MODEL = "s3-pro"
         const val MAX_BOOST = 12
         const val MAX_GAIN = 60
+        const val PIPE_ON_DEVICE = "ondevice"
+        const val PIPE_GEMINI = "gemini"
 
         private val hexId = Regex("[0-9a-fA-F]{32}")
 

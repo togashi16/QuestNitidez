@@ -26,6 +26,20 @@ class MediaCmdTest {
     }
 
     @Test
+    fun cualquierCancionDeUnArtista() {
+        assertEquals(play("Martín Garrix", App.SPOTIFY), MediaCmd.parse("Reproduce cualquier canción de Martín Garrix en Spotify"))
+        assertEquals(play("Karol G", App.YOUTUBE), MediaCmd.parse("pon una canción cualquiera de Karol G en YouTube"))
+        assertEquals(play("Shakira", App.SPOTIFY), MediaCmd.parse("pon algo de Shakira en Spotify"))
+        assertEquals(play("Bad Bunny", App.YOUTUBE), MediaCmd.parse("pon música de Bad Bunny en YouTube"))
+        assertEquals(play("Peso Pluma", App.SPOTIFY), MediaCmd.parse("reproduce las canciones de Peso Pluma en Spotify"))
+        assertEquals(play("Daddy Yankee", App.SPOTIFY), MediaCmd.parse("reproduce alguna canción de Daddy Yankee en Spotify"))
+        // Géneros: se buscan tal cual.
+        assertEquals(play("canciones de amor", App.YOUTUBE), MediaCmd.parse("pon canciones de amor en YouTube"))
+        assertEquals(play("música relajante", App.SPOTIFY), MediaCmd.parse("pon música relajante en Spotify"))
+        assertEquals(play("", App.SPOTIFY), MediaCmd.parse("pon algo de música en Spotify"))
+    }
+
+    @Test
     fun appDichaComoPagina() {
         assertEquals(play("Despacito", App.YOUTUBE), MediaCmd.parse("reproduce Despacito en youtube.com"))
         assertEquals(play("Despacito", App.YOUTUBE), MediaCmd.parse("reproduce Despacito en YouTube punto com"))

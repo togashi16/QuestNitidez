@@ -282,8 +282,10 @@ class MainActivity : Activity() {
             !ok -> "Necesita Android 13 o más nuevo; en este celular Rika contesta a cualquier voz." to false
             trained == 0 -> "Rika todavía no conoce tu voz. Toca «Entrenar mi voz»." to false
             prefs.ownMicBroken -> ("⚠ Tu celular no dejó que Rika use su micrófono con el reconocedor de voz, así que " +
-                "contesta a cualquier voz. Puedes volver a intentarlo activando la casilla o entrenando otra vez.") to false
-            prefs.voiceLock -> "✔ Activado: solo te contesta a ti ($trained frases de tu voz)." to true
+                "contesta a cualquier voz. Toca «Entrenar mi voz» otra vez: ahora prueba todos los reconocedores de tu " +
+                "celular y, si ninguno sirve, usa Gemini (con tu llave) para pasar tu voz a texto.") to false
+            prefs.voiceLock -> ("✔ Activado: solo te contesta a ti ($trained frases de tu voz). " +
+                "Pasa tu voz a texto: ${Ears.pipeName(this, prefs)}.") to true
             else -> "Apagado: contesta a cualquier voz. Ya conoce tu voz; activa la casilla." to false
         }
         lockStatus.text = text
@@ -589,7 +591,7 @@ class MainActivity : Activity() {
         // Solo mi voz
         val lockCard = card()
         lockCard.addView(section("🔒 Solo mi voz"))
-        lockCard.addView(hint("Entrena a Rika con tu voz y solo te contestará a ti: no hace caso a otras personas, a la tele ni a los ruidos. Tu voz se queda en este celular."))
+        lockCard.addView(hint("Entrena a Rika con tu voz y solo te contestará a ti: no hace caso a otras personas, a la tele ni a los ruidos. La huella de tu voz se queda en este celular."))
         lockStatus = label("", 14f, muted, bold = true).apply { setPadding(0, dp(6), 0, dp(2)) }
         lockCard.addView(lockStatus)
         lockCheck = check("Contestar solo a mi voz")
@@ -602,6 +604,7 @@ class MainActivity : Activity() {
             LinearLayout.LayoutParams.MATCH_PARENT, dp(52)
         ).apply { topMargin = dp(6) })
         lockCard.addView(hint("Si a veces no te reconoce (por ejemplo de muy lejos o con ruido), baja la exigencia o vuelve a entrenarla; en la conversación verás «no reconocí tu voz» con qué tanto se parecía. No es infalible como una huella digital: alguien con una voz muy parecida a la tuya podría pasar."))
+        lockCard.addView(hint("Al entrenar, Rika prueba los reconocedores de voz de tu celular. Si ninguno acepta su micrófono, tus frases (solo las que tienen tu voz) las pasa a texto Gemini con tu llave: cada frase usa una consulta de tu cuota de Gemini."))
         root.addView(lockCard)
 
         // Volumen y microfono

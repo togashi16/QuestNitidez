@@ -293,19 +293,40 @@ object MediaCmd {
         return Cmd.Play(clean(obj), app, video)
     }
 
-    /** "la canción de Despacito" -> "Despacito"; "música" -> "" (lo que sea). */
+    /** Antes de "canción": "la", "una", "cualquier"... */
+    private val itemLeads = setOf(
+        "la", "el", "las", "los", "una", "un", "unas", "unos", "esa", "esta", "ese", "este", "cualquier", "alguna",
+        "algun", "algunas", "algunos", "otra", "otro",
+    )
+
+    /**
+     * "canciones de X", "música de X", "éxitos de X": solo se quitan si sigue "de" y un nombre
+     * (con mayúscula, como escribe los nombres el reconocedor): "canciones de amor" se queda igual.
+     */
+    private val groupWords = setOf("canciones", "rolas", "temas", "videos", "musica", "musiquita", "exitos", "cosa", "algo")
+
+    /**
+     * "la canción de Despacito" -> "Despacito"; "cualquier canción de Martín Garrix" -> "Martín
+     * Garrix"; "algo de Shakira" -> "Shakira"; "música" -> "" (lo que sea).
+     */
     private fun clean(obj: List<W>): String {
         var list = obj
         while (list.isNotEmpty() && list.last().n in prepositions) list = list.dropLast(1)
+        if (Wake.norm(list.joinToString(" ") { it.raw }) in emptyQueries) return ""
         val ns = list.map { it.n }
         var skip = 0
-        if (ns.size > skip && ns[skip] in setOf("la", "el", "una", "un", "esa", "esta", "ese", "este")) skip++
+        if (ns.size > skip && ns[skip] in itemLeads) skip++
         if (ns.size > skip + 1 && ns[skip] in itemWords) {
             skip++
+            if (ns.size > skip + 1 && ns[skip] == "cualquiera") skip++ // "una canción cualquiera de X"
             if (ns.size > skip + 1 && ns[skip] in setOf("de", "del")) skip++
             else if (ns.size > skip + 3 && ns.subList(skip, skip + 3) == listOf("que", "se", "llama")) skip += 3
             else if (ns.size > skip + 1 && ns[skip] in setOf("llamada", "llamado")) skip++
             list = list.drop(skip)
+        } else if (ns.size > skip + 2 && ns[skip] in groupWords && ns[skip + 1] in setOf("de", "del") &&
+            list[skip + 2].raw.firstOrNull()?.isUpperCase() == true
+        ) {
+            list = list.drop(skip + 2)
         }
         val q = list.joinToString(" ") { it.raw }.trim()
         return if (Wake.norm(q) in emptyQueries) "" else q

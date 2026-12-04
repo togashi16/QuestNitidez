@@ -97,31 +97,45 @@ class VoiceTrainer(private val ctx: Context, private val prefs: Prefs, private v
         val clip = first!!
         main.post {
             if (cancelled) return@post
-            ui.status("Probando que tu celular deje usar el micrófono de Rika…")
-            selfTest(clip) { result, heard ->
+            selfTest(clip) { r ->
                 if (cancelled) return@selfTest
                 prefs.voiceProfile = profile
                 prefs.voiceAdapt = ""
                 val tone = pitch?.let { " Tu tono de voz: unos ${it.toInt()} Hz." } ?: ""
-                when (result) {
+                val ready = "¡Listo! Ya conozco tu voz y desde ahora solo te contesto a ti.$tone"
+                val download = if (r.downloading && r.via != Prefs.PIPE_ON_DEVICE) {
+                    " Además le pedí a tu celular que descargue el español para reconocer la voz sin internet; " +
+                        "si lo descarga (tarda unos minutos, mejor con Wi-Fi), vuelve a entrenar y lo pruebo."
+                } else ""
+                when (r.test) {
                     Test.OK -> {
+                        prefs.pipeRecognizer = r.via
                         prefs.voiceLock = true
                         prefs.ownMicBroken = false
-                        ui.finished(true, "¡Listo! Ya conozco tu voz y desde ahora solo te contesto a ti.$tone" +
-                            (heard?.let { " (En la prueba entendí «$it».)" } ?: ""))
+                        val msg = if (r.via == Prefs.PIPE_GEMINI) {
+                            "$ready El reconocedor de voz de tu celular no acepta el micrófono de Rika, así que tus frases " +
+                                "las pasa a texto Gemini con tu llave (solo las que tienen tu voz; las de otros ni se mandan). " +
+                                "Cada frase tuya usa una consulta de tu cuota de Gemini." +
+                                (r.heard?.let { " (En la prueba entendió «$it».)" } ?: "")
+                        } else {
+                            "$ready (En la prueba, ${r.label} entendió «${r.heard}».)"
+                        }
+                        ui.finished(true, msg + download)
                     }
                     Test.NO_NETWORK -> {
-                        prefs.voiceLock = true
-                        prefs.ownMicBroken = false
-                        ui.finished(true, "¡Listo! Ya conozco tu voz y desde ahora solo te contesto a ti.$tone " +
-                            "No pude terminar la prueba porque no hay internet; si después no te contesto, avísame en la conversación.")
+                        prefs.voiceLock = false
+                        ui.finished(false, "Guardé tu voz, pero la prueba necesita internet y no hay conexión. " +
+                            "Conéctate y toca «Entrenar mi voz» otra vez. Mientras, Rika contesta a cualquier voz.$download")
                     }
                     Test.FAILED -> {
                         prefs.voiceLock = false
                         prefs.ownMicBroken = true
-                        ui.finished(false, "Guardé tu voz, pero tu celular no deja que Rika le pase su micrófono al " +
-                            "reconocedor de voz (${heard ?: "sin respuesta"}), y eso se necesita para contestar solo a tu voz. " +
-                            "Rika sigue contestando como siempre, a cualquier voz.")
+                        val fix = if (prefs.geminiKey.isBlank()) {
+                            " Pon tu llave de Gemini en la app y vuelve a entrenar: así Gemini puede pasar tu voz a texto."
+                        } else ""
+                        ui.finished(false, "Guardé tu voz, pero ningún reconocedor de voz de tu celular aceptó el micrófono " +
+                            "de Rika (${r.heard ?: "sin respuesta"}), y eso se necesita para contestar solo a tu voz.$fix " +
+                            "Rika sigue contestando como siempre, a cualquier voz.$download")
                     }
                 }
             }
@@ -217,39 +231,134 @@ class VoiceTrainer(private val ctx: Context, private val prefs: Prefs, private v
 
     private enum class Test { OK, NO_NETWORK, FAILED }
 
+    /** Resultado de la prueba: quien paso tu voz a texto ([via], ver [Prefs.pipeRecognizer]) y que entendio. */
+    private class Outcome(
+        val test: Test,
+        val heard: String?,
+        val via: String = "",
+        val label: String = "",
+        val downloading: Boolean = false,
+    )
+
+    /** Un reconocedor para probar ([key] como en [Prefs.pipeRecognizer]). */
+    private class Candidate(val key: String, val label: String)
+
+    private fun candidates(): List<Candidate> {
+        val out = ArrayList<Candidate>()
+        if (Build.VERSION.SDK_INT >= 33 && try { SpeechRecognizer.isOnDeviceRecognitionAvailable(ctx) } catch (_: Exception) { false }) {
+            out += Candidate(Prefs.PIPE_ON_DEVICE, "el reconocedor sin internet")
+        }
+        val services = Ears.recognitionServices(ctx)
+        services.forEach { (key, name) -> out += Candidate(key, name) }
+        if (services.isEmpty()) out += Candidate("", "el reconocedor del celular")
+        return out
+    }
+
     /**
-     * Le pasa al reconocedor de voz una de tus frases por el "tubo" (como lo hara Rika al
-     * escucharte) y revisa que la entienda. Hilo principal.
+     * Le pasa a cada reconocedor de voz del celular una de tus frases por el "tubo" (como lo hara
+     * Rika al escucharte) y se queda con el primero que la entienda. Si ninguno, prueba Gemini.
+     * Hilo principal.
      */
-    @SuppressLint("SwitchIntDef")
-    private fun selfTest(pcm: ShortArray, done: (Test, String?) -> Unit) {
+    private fun selfTest(pcm: ShortArray, done: (Outcome) -> Unit) {
         if (!Mic.canBoost()) {
-            done(Test.FAILED, "necesita Android 13 o más nuevo")
+            done(Outcome(Test.FAILED, "necesita Android 13 o más nuevo"))
             return
         }
+        val list = candidates()
+        var next = 0
+        var network = false
+        var downloading = false
+        val heardWrong = ArrayList<String>()
+        lateinit var step: () -> Unit
+        step = {
+            if (!cancelled) {
+                if (next >= list.size) {
+                    tryGemini(pcm, network, downloading, heardWrong, done)
+                } else {
+                    val c = list[next++]
+                    ui.status("Probando cómo pasarle tu voz al reconocedor (${next} de ${list.size}: ${c.label})… no hables un momento.")
+                    testOne(c, pcm) { t, heard, download ->
+                        if (download) downloading = true
+                        when (t) {
+                            Test.OK -> done(Outcome(Test.OK, heard, c.key, c.label, downloading))
+                            Test.NO_NETWORK -> { network = true; step() }
+                            Test.FAILED -> {
+                                heard?.let { heardWrong += it }
+                                step()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        step()
+    }
+
+    /** Ningun reconocedor acepto el micro de Rika: ¿Gemini puede pasar tu frase a texto? */
+    private fun tryGemini(pcm: ShortArray, network: Boolean, downloading: Boolean, wrong: List<String>, done: (Outcome) -> Unit) {
+        val why = wrong.firstOrNull()?.let { "entendían otra cosa, como «$it»" } ?: "no entendieron nada"
+        if (prefs.geminiKey.isBlank()) {
+            done(Outcome(if (network) Test.NO_NETWORK else Test.FAILED, why, downloading = downloading))
+            return
+        }
+        ui.status("Tu celular no deja que su reconocedor use el micrófono de Rika. Probando con Gemini…")
+        val gain = prefs.micGain / 10f
+        Thread({
+            val r = try {
+                CloudEars.transcribe(prefs, pcm, gain)
+            } catch (e: Exception) {
+                CloudEars.Result.Failed(e.javaClass.simpleName, network = true, fatal = false)
+            }
+            main.post {
+                if (cancelled) return@post
+                when (r) {
+                    is CloudEars.Result.Text -> if (r.text.isNotBlank()) {
+                        done(Outcome(Test.OK, r.text, Prefs.PIPE_GEMINI, "Gemini", downloading))
+                    } else {
+                        done(Outcome(Test.FAILED, "$why, y Gemini tampoco entendió la grabación", downloading = downloading))
+                    }
+                    is CloudEars.Result.Failed -> done(
+                        if (r.network) Outcome(Test.NO_NETWORK, r.why, downloading = downloading)
+                        else Outcome(Test.FAILED, "$why; Gemini: ${r.why}", downloading = downloading)
+                    )
+                }
+            }
+        }, "rika-prueba-gemini").start()
+    }
+
+    /**
+     * Prueba un reconocedor: [done] da OK con lo que entendio, NO_NETWORK, o FAILED (con lo que
+     * entendio si fue otra cosa: oyo el micro normal y no el de Rika); y si empezo a bajar el idioma.
+     */
+    @SuppressLint("SwitchIntDef")
+    private fun testOne(c: Candidate, pcm: ShortArray, done: (Test, String?, Boolean) -> Unit) {
         var finished = false
         var busyRetried = false
+        var download = false
         val pipes = ArrayList<ParcelFileDescriptor>() // lados de lectura (el de escritura lo cierra feed)
-        fun finish(t: Test, detail: String?) {
+        var timeout: Runnable? = null
+        fun finish(t: Test, heard: String?) {
             if (finished) return
             finished = true
+            timeout?.let { main.removeCallbacks(it) }
             cleanupTester()
             pipes.forEach { try { it.close() } catch (_: Exception) {} }
-            done(t, detail)
+            if (!cancelled) done(t, heard, download)
         }
         lateinit var attempt: () -> Unit
         attempt = {
             cleanupTester()
             val pipe = try { ParcelFileDescriptor.createPipe() } catch (e: Exception) { null }
-            if (pipe == null) finish(Test.FAILED, "no se pudo crear el tubo") else {
+            if (pipe == null) finish(Test.FAILED, null) else {
                 val (read, write) = pipe[0] to pipe[1]
                 pipes += read
-                val r = try { Ears.newRecognizer(ctx, prefs) } catch (e: Exception) { null }
+                val r = try { Ears.createRecognizer(ctx, c.key) } catch (e: Exception) { null }
                 if (r == null) {
                     try { write.close() } catch (_: Exception) {}
-                    finish(Test.FAILED, "no hay reconocedor de voz")
+                    finish(Test.FAILED, null)
                 } else {
                     tester = r
+                    val intent = Ears.recognizerIntent(ctx, prefs, read)
                     r.setRecognitionListener(object : RecognitionListener {
                         override fun onReadyForSpeech(params: Bundle?) {}
                         override fun onBeginningOfSpeech() {}
@@ -259,9 +368,11 @@ class VoiceTrainer(private val ctx: Context, private val prefs: Prefs, private v
                         override fun onEvent(eventType: Int, params: Bundle?) {}
                         override fun onPartialResults(partialResults: Bundle?) {}
                         override fun onResults(results: Bundle?) {
-                            val t = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                                ?.firstOrNull { it.isNotBlank() }?.trim()
-                            if (t != null) finish(Test.OK, t) else finish(Test.FAILED, "no entendió nada")
+                            val all = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                                ?.map { it.trim() }?.filter { it.isNotBlank() }.orEmpty()
+                            val good = all.firstOrNull { heardPhrase(PHRASES[0], it) }
+                            // Si entendio otra cosa, oyo el microfono normal y no tu frase: no sirve.
+                            if (good != null) finish(Test.OK, good) else finish(Test.FAILED, all.firstOrNull())
                         }
 
                         override fun onError(error: Int) {
@@ -276,22 +387,31 @@ class VoiceTrainer(private val ctx: Context, private val prefs: Prefs, private v
                                     finish(Test.NO_NETWORK, null)
                                     return
                                 }
+                                SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED, SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE ->
+                                    if (c.key == Prefs.PIPE_ON_DEVICE && Build.VERSION.SDK_INT >= 33) {
+                                        // Falta bajar el español para reconocer sin internet: se pide de una vez.
+                                        try {
+                                            r.triggerModelDownload(intent)
+                                            download = true
+                                        } catch (_: Exception) {
+                                        }
+                                    }
                             }
-                            finish(Test.FAILED, "error $error")
+                            finish(Test.FAILED, null)
                         }
                     })
                     try {
-                        r.startListening(Ears.recognizerIntent(ctx, prefs, read))
+                        r.startListening(intent)
                     } catch (e: Exception) {
                         try { write.close() } catch (_: Exception) {}
-                        finish(Test.FAILED, e.javaClass.simpleName)
+                        finish(Test.FAILED, null)
                     }
                     if (!finished) feed(write, pcm)
                 }
             }
         }
+        timeout = Runnable { finish(Test.FAILED, null) }.also { main.postDelayed(it, TEST_MS) }
         attempt()
-        main.postDelayed({ finish(Test.FAILED, "no contestó a tiempo") }, 12_000)
     }
 
     /** Escribe la frase (y un poco de silencio) en el tubo sin trabarse, y lo cierra. */
@@ -332,6 +452,19 @@ class VoiceTrainer(private val ctx: Context, private val prefs: Prefs, private v
     companion object {
         private const val FRAME = 320
         const val NEAR = 3
+        private const val TEST_MS = 9_000L
+
+        /**
+         * ¿El reconocedor entendio la frase que se le paso? Al menos la mitad de sus palabras y una
+         * que no sea cortita (asi «que es» dicho por la tele no cuenta). «Mia» vale en cualquier forma.
+         */
+        fun heardPhrase(expected: String, heard: String): Boolean {
+            val want = Wake.norm(expected).split(" ").filter { it.isNotEmpty() }.toSet()
+            if (want.isEmpty()) return false
+            val got = Wake.norm(heard).split(" ").filter { it.isNotEmpty() }
+            val hits = want.filter { w -> got.any { it == w || (Wake.isName(w) && Wake.isName(it)) } }
+            return hits.size * 2 >= want.size && hits.any { it.length >= 4 }
+        }
 
         val PHRASES = listOf(
             "Mia, ¿qué hora es?",

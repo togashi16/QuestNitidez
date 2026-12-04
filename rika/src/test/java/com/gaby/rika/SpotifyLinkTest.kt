@@ -89,6 +89,14 @@ class SpotifyLinkTest {
     }
 
     @Test
+    fun quitaPalabrasDeRellenoParaReintentar() {
+        assertEquals("Martín Garrix", SpotifyLink.simplify("cualquier canción de Martín Garrix"))
+        assertEquals("Shakira", SpotifyLink.simplify("los mejores éxitos de Shakira"))
+        assertEquals(null, SpotifyLink.simplify("Despacito"))
+        assertEquals(null, SpotifyLink.simplify("una canción"))
+    }
+
+    @Test
     fun eligeLaVersionDelAlbumOriginal() {
         val html = """<head><meta property="og:title" content="Hips Don&#x27;t Lie (featuring Wyclef Jean)"/>
             <meta property="og:description" content="Shakira, Wyclef Jean · Oral Fixation, Vol. 2 · Song · 2006"/>"""

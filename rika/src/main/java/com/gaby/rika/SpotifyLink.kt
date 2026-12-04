@@ -54,9 +54,9 @@ object SpotifyLink {
     /** Bloquea el hilo (hace hasta ~5 consultas): llamarlo en segundo plano. Null si no la encontro. */
     fun find(query: String): Found? {
         val start = SystemClock.elapsedRealtime()
-        val songs = parseDeezerSearch(get("https://api.deezer.com/search?limit=5&q=" + enc(query)))
-            .filter { matches(query, it) }
-            .take(3)
+        var songs = search(query)
+        // "cualquier canción de Martín Garrix": si no hay nada, se busca solo "Martín Garrix".
+        if (songs.isEmpty()) simplify(query)?.let { songs = search(it) }
         for ((k, song) in songs.withIndex()) {
             if (k > 0 && SystemClock.elapsedRealtime() - start > BUDGET_MS) break
             val credited = try {
@@ -79,6 +79,23 @@ object SpotifyLink {
             return Found(id, song, artists)
         }
         return null
+    }
+
+    private fun search(q: String): List<Song> =
+        parseDeezerSearch(get("https://api.deezer.com/search?limit=5&q=" + enc(q))).filter { matches(q, it) }.take(3)
+
+    private val generic = setOf(
+        "cualquier", "cualquiera", "alguna", "algun", "algunas", "algunos", "algo", "cosa", "cancion", "canciones", "rola",
+        "rolas", "tema", "temas", "musica", "musiquita", "exito", "exitos", "mejores", "mejor", "de", "del", "la", "las",
+        "el", "los", "una", "un", "unas", "unos", "lo", "mas", "su", "sus", "otra", "otro",
+    )
+
+    /** La busqueda sin palabras de relleno ("cualquier canción de X" -> "X"); null si no cambia o no queda nada. */
+    fun simplify(query: String): String? {
+        val words = query.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
+        val kept = words.filter { Wake.norm(it) !in generic }
+        if (kept.isEmpty() || kept.size == words.size) return null
+        return kept.joinToString(" ")
     }
 
     private fun lookup(body: ByteArray) = Http.post(
