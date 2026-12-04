@@ -57,13 +57,11 @@ object MediaCmd {
     private val politeStart = listOf(
         "me haces el favor de", "hazme el favor de", "por favor", "me puedes", "me podrias", "quiero que",
         "quisiera que", "puedes", "podrias", "oye", "porfa", "porfis", "ahora", "ahorita", "ya", "y", "me", "tu",
-        "yeye", "ye ye", "lleye", "llelle", "yeyes", "este", "bueno", "pues", "ok", "okay", "oki", "hey", "plis", "please",
-        "a ver",
+        "mia", "este", "bueno", "pues", "ok", "okay", "oki", "hey", "plis", "please", "a ver",
     ).map { it.split(" ") }
 
     private val politeEnd = listOf(
-        "por favor", "porfa", "porfis", "please", "plis", "yeye", "ye ye", "lleye", "llelle", "yeyes", "ya", "ahora",
-        "ahorita", "rapido", "gracias",
+        "por favor", "porfa", "porfis", "please", "plis", "ya", "ahora", "ahorita", "rapido", "gracias",
     ).map { it.split(" ") }
 
     private fun trimStart(ws: List<W>): List<W> {
@@ -120,8 +118,8 @@ object MediaCmd {
         val hasVolume = "volumen" in ws || ("voz" in ws && ("tu" in ws || "su" in ws))
         if (!hasVolume && first !in implicitVolume) return null
         val voice = (("tu" in ws || "su" in ws) && ("volumen" in ws || "voz" in ws)) ||
-            ws.any { it == "rika" || Wake.isName(it) } || s.contains("de tu voz") || s.contains(" ye ye") ||
-            s.endsWith(" volumen de") // "baja el volumen de Yeye" (el nombre se lo quedo el detector)
+            ws.any { it == "rika" || it == "mia" } || s.contains("de tu voz") ||
+            s.endsWith(" volumen de") // "baja el volumen de Mia" (el nombre se lo quedo el detector)
         // Nivel exacto: "volumen al 50", "volumen al máximo", "a la mitad".
         val number = ws.firstNotNullOfOrNull { it.toIntOrNull() }?.takeIf { it in 0..100 }
         val level: Level? = when {

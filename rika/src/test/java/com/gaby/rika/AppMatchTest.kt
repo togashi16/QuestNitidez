@@ -83,7 +83,7 @@ class AppMatchTest {
     }
 
     @Test fun ordenCompletaConNombre() {
-        val cmd = Wake.find("Yeye, abre YouTube")?.command
+        val cmd = Wake.find("Mía, abre YouTube")?.command
         assertEquals("abre YouTube", cmd)
         assertEquals("youtube", AppMatch.parseOpen(cmd!!))
     }
@@ -103,14 +103,14 @@ class AppMatchTest {
         assertEquals(AppMatch.Close.All, AppMatch.parseClose("cierra todas las apps"))
         assertEquals(AppMatch.Close.All, AppMatch.parseClose("cierra las apps"))
         assertNull(AppMatch.parseClose("cierra Rika"))
-        assertNull(AppMatch.parseClose("cierra Yeye"))
+        assertNull(AppMatch.parseClose("cierra Mía"))
         assertNull(AppMatch.parseClose("qué hora es"))
         assertNull(AppMatch.parseClose("abre YouTube"))
         assertNull(AppMatch.parseClose("a qué hora cierra el banco"))
     }
 
     @Test fun cerrarConNombreDeRika() {
-        val cmd = Wake.find("Yeye, cierra YouTube")?.command
+        val cmd = Wake.find("Mia, cierra YouTube")?.command
         assertEquals("cierra YouTube", cmd)
         assertEquals(false, Wake.isStop(cmd!!))
         assertEquals(AppMatch.Close.Named("youtube"), AppMatch.parseClose(cmd))

@@ -24,7 +24,7 @@ object AppMatch {
         "el", "la", "los", "las", "lo", "mi", "mis", "tu", "un", "una", "app", "apps", "aplicacion",
         "aplicaciones", "de", "del", "programa", "juego"
     )
-    private val trailingJunk = setOf("porfa", "ahora", "ya", "rapido", "yeye", "please", "porfis")
+    private val trailingJunk = setOf("porfa", "ahora", "ya", "rapido", "please", "porfis")
 
     /** Que cerrar: la app que esta en pantalla, todas, o una por nombre. */
     sealed class Close {
@@ -49,8 +49,10 @@ object AppMatch {
         val n = Wake.norm(command).removeSuffix(" por favor").trim()
         val m = closeVerbs.find(n) ?: return null
         val raw = m.groupValues[1].split(" ").filter { it.isNotBlank() }
-        // "cierra Rika" / "cierra Yeye" apaga a Rika (lo ve Wake.isStop)
-        if (raw.any { it in rikaNames || Wake.isName(it) } || Wake.isName(m.groupValues[1])) return null
+        // "cierra Rika" / "cierra Mia" apaga a Rika (lo ve Wake.isStop)
+        // ("cierra la mía" no: ahí "mía" no es el nombre)
+        val core = raw.filter { it !in trailingJunk }
+        if (raw.any { it in rikaNames } || (core.size == 1 && Wake.isName(core[0]))) return null
         var words = raw
         while (words.isNotEmpty() && words.first() in leadingJunk) words = words.drop(1)
         while (words.isNotEmpty() && words.last() in trailingJunk) words = words.dropLast(1)

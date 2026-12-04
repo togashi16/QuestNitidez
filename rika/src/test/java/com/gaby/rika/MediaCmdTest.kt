@@ -33,7 +33,9 @@ class MediaCmdTest {
         assertEquals(play("Despacito", App.YOUTUBE), MediaCmd.parse("pon Despacito en el YouTube"))
         assertEquals(play("La Bamba", App.SPOTIFY), MediaCmd.parse("reproduce La Bamba en la aplicación de Spotify"))
         assertEquals(play("Despacito de Luis Fonsi", App.YOUTUBE), MediaCmd.parse("reproduce en youtube.com Despacito de Luis Fonsi"))
-        assertEquals(play("Despacito", App.SPOTIFY), MediaCmd.parse("Yeye reproduce Despacito en Spotify ye ye"))
+        assertEquals(play("Despacito", App.SPOTIFY), MediaCmd.parse("Mía reproduce Despacito en Spotify"))
+        assertEquals(play("Tú eres mía", App.SPOTIFY), MediaCmd.parse("reproduce Tú eres mía en Spotify"))
+        assertEquals(play("MIA de Bad Bunny", App.SPOTIFY), MediaCmd.parse("pon MIA de Bad Bunny en Spotify"))
     }
 
     @Test

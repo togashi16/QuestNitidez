@@ -334,12 +334,12 @@ class VoiceTrainer(private val ctx: Context, private val prefs: Prefs, private v
         const val NEAR = 3
 
         val PHRASES = listOf(
-            "Yeye, ¿qué hora es?",
-            "Yeye, pon música en YouTube",
-            "Yeye, ¿cuánta batería tengo?",
-            "Yeye, ¿qué clima hace hoy?",
-            "Yeye, abre WhatsApp",
-            "Yeye, cuéntame un chiste",
+            "Mia, ¿qué hora es?",
+            "Mia, pon música en YouTube",
+            "Mia, ¿cuánta batería tengo?",
+            "Mia, ¿qué clima hace hoy?",
+            "Mia, abre WhatsApp",
+            "Mia, cuéntame un chiste",
         )
     }
 }

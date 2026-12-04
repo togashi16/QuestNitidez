@@ -560,7 +560,7 @@ class Ears(private val ctx: Context, private val prefs: Prefs, private val liste
         val needed = Voiceprint.similarity(Voiceprint.threshold(prefs.voiceStrict))
         val v = u?.voice
         if (v == null) {
-            // Muy corta para sacar la huella: solo se acepta si es solo el nombre («Yeye»);
+            // Muy corta para sacar la huella: solo se acepta si es solo el nombre («Mia»);
             // la pregunta que sigue si se revisa.
             if (Wake.norm(texts.first()).split(" ").size <= 2) listener.onHeard(texts)
             else listener.onNotYourVoice(texts.first(), -1, needed)
@@ -709,8 +709,8 @@ class Ears(private val ctx: Context, private val prefs: Prefs, private val liste
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
                 putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, ctx.packageName)
                 if (prefs.offlineAsr) putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
-                // Le dice al reconocedor que espere «Yeye» (no todos lo usan; a los demas no les afecta).
-                if (Build.VERSION.SDK_INT >= 33) putStringArrayListExtra(RecognizerIntent.EXTRA_BIASING_STRINGS, arrayListOf("Yeye"))
+                // Le dice al reconocedor que espere «Mia» (no todos lo usan; a los demas no les afecta).
+                if (Build.VERSION.SDK_INT >= 33) putStringArrayListExtra(RecognizerIntent.EXTRA_BIASING_STRINGS, arrayListOf("Mia"))
                 if (audio != null && Build.VERSION.SDK_INT >= 33) {
                     putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE, audio)
                     putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_CHANNEL_COUNT, 1)
