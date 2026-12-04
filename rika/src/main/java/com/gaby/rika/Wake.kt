@@ -4,51 +4,41 @@ import java.text.Normalizer
 import java.util.Locale
 
 /**
- * Detecta cuando le hablan a Rika y saca la pregunta.
+ * Detecta cuando le hablan a Rika (se le llama diciendo «Yeye») y saca la pregunta.
  *
- * El reconocedor en espanol casi siempre escribe "Rika" como "rica", que tambien es una
- * palabra comun ("la comida esta rica"). Por eso:
- *  - "rika", "rikka", "erika"... cuentan al inicio (primeras 3 palabras) o al final.
- *  - "rica" solo cuenta al inicio (opcionalmente tras "oye", "hola"...) o al final de una
- *    pregunta clara ("que hora es rica").
+ * El reconocedor puede escribir el nombre como "Yeye", "Yeyé", "Ye ye", "Ye-ye", "lleye",
+ * "llelle"... Todas cuentan al inicio (primeras 3 palabras) o al final de la frase.
+ * "Rika" ya no la despierta (asi no se activa con "la comida esta rica").
  */
 object Wake {
 
     data class Hit(val command: String)
 
+    /** Como puede salir escrito «Yeye» (ya normalizado: sin acentos ni signos). */
     private val names = setOf(
-        "rika", "rikka", "ricka", "rica", "rikah", "rhika", "ryka", "riika", "rieka",
-        "erika", "rikha", "reeka"
+        "yeye", "yeyes", "yeyey", "yeyee", "yeyi", "yeie", "llelle", "lleye", "yelle", "llelles", "lleyes", "yelles"
     )
 
-    /** Palabras que pueden ir antes de "rica" al inicio. */
-    private val leads = setOf(
-        "oye", "oiga", "hey", "ey", "eh", "ay", "ok", "okay", "oki", "hola", "buenas", "buenos",
-        "dias", "tardes", "noches", "mira", "y", "ya", "pues", "bueno", "hi"
-    )
+    /** "Ye ye", "lle lle": el nombre partido en dos palabras. */
+    private val halves = setOf("ye", "lle", "yey", "yei")
+
+    /** ¿Es el nombre con el que se llama a Rika? */
+    fun isName(word: String): Boolean = norm(word).replace(" ", "") in names
 
     /** Muletillas que se quitan del principio o final de la pregunta. */
     private val fillers = setOf(
         "oye", "oiga", "hey", "ey", "eh", "ok", "okay", "oki", "este", "mmm", "pues", "bueno", "ah", "hi"
     )
 
-    /** Como empieza una pregunta o pedido, para aceptar "rica" al final. */
-    private val requestStarts = setOf(
-        "que", "cual", "cuales", "cuanto", "cuanta", "cuantos", "cuantas", "como", "donde", "adonde",
-        "cuando", "quien", "quienes", "por", "porque", "dime", "dame", "puedes", "podrias", "sabes",
-        "cuentame", "explicame", "ayudame", "busca", "oye", "hola", "recuerdame", "di", "ponme", "tienes"
-    )
-
-    /** Pueden ir seguidas de mas palabras ("adios rika", "apagate ya"). */
+    /** Pueden ir seguidas de mas palabras ("adios yeye", "apagate ya"). */
     private val stops = listOf(
         "apagate", "apaguese", "cierrate", "desactivate", "descansa", "vete a dormir", "a dormir",
         "duermete", "adios", "hasta luego", "hasta manana", "deja de escuchar", "bye", "chao", "chau"
     )
 
     /** Solo si es la frase exacta. "cierra", "cierra la app"... ahora cierran la app abierta, no a Rika. */
-    private val exactStops = setOf(
-        "apaga", "apaga rika", "apaga rica", "cierra rika", "cierra rica", "cierrate rika", "cierrate rica"
-    )
+    private val exactStops = setOf("apaga") +
+        listOf("apaga", "cierra", "cierrate", "apagate").flatMap { v -> listOf("$v rika", "$v yeye", "$v ye ye", "$v lleye") }
 
     private val nevermind = setOf(
         "nada", "no nada", "nada nada", "olvidalo", "olvidalo nada", "cancela", "cancelar",
@@ -64,19 +54,14 @@ object Wake {
             .trim()
 
     fun find(text: String): Hit? {
-        val tokens = text.replace(",", ", ").trim().split(Regex("\\s+")).filter { it.isNotBlank() }
+        val tokens = joinName(text.replace(",", ", ").trim().split(Regex("\\s+")).filter { it.isNotBlank() })
         if (tokens.isEmpty()) return null
-        val words = tokens.map { norm(it) }
         val last = tokens.lastIndex
 
         for (i in tokens.indices) {
-            val w = words[i]
-            if (w !in names) continue
-            val before = words.subList(0, i).filter { it.isNotEmpty() }
-            val strong = w != "rica"
-
-            val atStart = i <= 2 && (strong || before.all { it in leads })
-            val atEnd = i == last && (strong || (before.size >= 2 && before.first() in requestStarts))
+            if (!isName(tokens[i])) continue
+            val atStart = i <= 2
+            val atEnd = i == last
             if (!atStart && !atEnd) continue
 
             val after = clean(tokens.subList(i + 1, tokens.size))
@@ -85,6 +70,27 @@ object Wake {
             return Hit(command)
         }
         return null
+    }
+
+    /** "Ye ye," -> "Yeye," y "Ye-ye" -> "Yeye": el nombre en una sola palabra. */
+    private fun joinName(tokens: List<String>): List<String> {
+        val out = ArrayList<String>(tokens.size)
+        var i = 0
+        while (i < tokens.size) {
+            val t = tokens[i]
+            val next = tokens.getOrNull(i + 1)
+            val bare = t.trimEnd { !it.isLetterOrDigit() }
+            when {
+                t.contains('-') && isName(t.replace("-", "")) -> out += t.replace("-", "")
+                next != null && bare == t && norm(t) in halves && norm(next) in halves -> {
+                    out += t + next
+                    i++
+                }
+                else -> out += t
+            }
+            i++
+        }
+        return out
     }
 
     /** Quita muletillas y signos sueltos de los extremos. */
@@ -96,7 +102,7 @@ object Wake {
         return if (norm(s).isEmpty()) "" else s
     }
 
-    /** "Rika, apagate", "Rika, adios"... */
+    /** "Yeye, apagate", "Yeye, adios"... */
     fun isStop(command: String): Boolean {
         val n = norm(command)
         if (n.isEmpty() || n.split(" ").size > 5) return false
@@ -104,6 +110,6 @@ object Wake {
         return stops.any { n == it || n.startsWith("$it ") }
     }
 
-    /** "Rika... nada, olvidalo" -> no responde. */
+    /** "Yeye... nada, olvidalo" -> no responde. */
     fun isNevermind(command: String): Boolean = norm(command) in nevermind
 }

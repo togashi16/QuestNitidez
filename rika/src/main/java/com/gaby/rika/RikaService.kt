@@ -19,15 +19,15 @@ import java.util.concurrent.Executors
 
 /**
  * Rika en segundo plano: escucha sin parar hasta que la cierras (boton "Cerrar" de la
- * notificacion o de la app, o diciendo "Rika, apagate").
- * Solo habla cuando le preguntas algo empezando (o terminando) con "Rika".
+ * notificacion o de la app, o diciendo "Yeye, apagate").
+ * Solo habla cuando le preguntas algo empezando (o terminando) con "Yeye".
  */
 class RikaService : Service(), Ears.Listener {
 
     companion object {
         const val ACTION_START = "com.gaby.rika.START"
         const val ACTION_STOP = "com.gaby.rika.STOP"
-        const val ACTION_ASK = "com.gaby.rika.ASK"     // escucha una pregunta sin decir "Rika"
+        const val ACTION_ASK = "com.gaby.rika.ASK"     // escucha una pregunta sin decir "Yeye"
         const val ACTION_TYPE = "com.gaby.rika.TYPE"   // pregunta escrita
         const val ACTION_SAY = "com.gaby.rika.SAY"     // decir un texto (prueba de voz)
         const val ACTION_HUSH = "com.gaby.rika.HUSH"   // callarse
@@ -39,7 +39,7 @@ class RikaService : Service(), Ears.Listener {
         private const val CHANNEL = "rika"
         private const val NOTIF_ID = 7
         private const val ATTENTION_MS = 9_000L
-        const val IDLE = "Escuchando… di «Rika» y tu pregunta"
+        const val IDLE = "Escuchando… di «Yeye» y tu pregunta"
 
         @Volatile var running = false
             private set
@@ -131,7 +131,7 @@ class RikaService : Service(), Ears.Listener {
         RikaState.setHeard(alternatives.first())
 
         if (now < attentionUntil) {
-            // Ya dijo "Rika": lo siguiente es la pregunta, sin repetir el nombre.
+            // Ya dijo "Yeye": lo siguiente es la pregunta, sin repetir el nombre.
             val text = alternatives.first().trim()
             val q = Wake.find(text)?.command ?: text
             if (q.isBlank()) {
@@ -149,7 +149,7 @@ class RikaService : Service(), Ears.Listener {
 
     override fun onPartial(text: String) = RikaState.setHeard(text)
 
-    /** ¿Le hablan a Rika? (dijo su nombre con una pregunta, o acaba de decir «Rika»). */
+    /** ¿Le hablan a Rika? (dijo su nombre con una pregunta, o acaba de decir «Yeye»). */
     override fun isForRika(text: String): Boolean {
         if (mode != Mode.LISTENING || text.isBlank()) return false
         if (SystemClock.elapsedRealtime() < attentionUntil) return true
@@ -175,7 +175,7 @@ class RikaService : Service(), Ears.Listener {
         }
     }
 
-    /** Dijo solo "Rika": suena el ding y espera la pregunta unos segundos. */
+    /** Dijo solo "Yeye": suena el ding y espera la pregunta unos segundos. */
     private fun listenForQuestion() {
         ++turn
         voice.stop()
@@ -214,7 +214,7 @@ class RikaService : Service(), Ears.Listener {
         }
     }
 
-    /** "Rika, abre YouTube". */
+    /** "Yeye, abre YouTube". */
     private fun openApp(target: String, question: String) {
         val id = ++turn
         voice.stop()
@@ -242,7 +242,7 @@ class RikaService : Service(), Ears.Listener {
         }
     }
 
-    /** "Rika, cierra YouTube" / "cierra la app" / "cierra todo". */
+    /** "Yeye, cierra YouTube" / "cierra la app" / "cierra todo". */
     private fun closeApp(target: AppMatch.Close, question: String) {
         val id = ++turn
         voice.stop()
@@ -323,7 +323,7 @@ class RikaService : Service(), Ears.Listener {
         }
     }
 
-    /** "Rika, reproduce Despacito en YouTube": avisa, y al terminar de hablar abre la app. */
+    /** "Yeye, reproduce Despacito en YouTube": avisa, y al terminar de hablar abre la app. */
     private fun play(question: String, prepare: () -> Pair<Music.Plan, String>) {
         val id = ++turn
         voice.stop()
@@ -347,6 +347,7 @@ class RikaService : Service(), Ears.Listener {
                     return@post
                 }
                 val (plan, query) = prepared
+                plan.note?.let { RikaState.add(it) }
                 if (MainActivity.visible || AppLauncher.canOpenApps(this)) {
                     // Primero habla y luego pone la musica, para no hablar encima de la cancion.
                     say(Music.announce(plan, query)) { launchMedia(plan) }
@@ -368,7 +369,7 @@ class RikaService : Service(), Ears.Listener {
         if (r != AppLauncher.Result.OPENED) return
         val mine = turn
         if (plan.pressPlay) {
-            main.postDelayed({ if (turn == mine && !music.isPlaying()) music.key(MediaCmd.Key.RESUME) }, 3_000)
+            main.postDelayed({ if (turn == mine && !closed && !music.isPlaying()) music.key(MediaCmd.Key.RESUME) }, plan.pressAfterMs)
         }
         if (plan.retry) {
             // Spotify a veces solo abre si estaba cerrado: se le vuelve a pedir la cancion.

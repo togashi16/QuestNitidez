@@ -26,6 +26,17 @@ class MediaCmdTest {
     }
 
     @Test
+    fun appDichaComoPagina() {
+        assertEquals(play("Despacito", App.YOUTUBE), MediaCmd.parse("reproduce Despacito en youtube.com"))
+        assertEquals(play("Despacito", App.YOUTUBE), MediaCmd.parse("reproduce Despacito en YouTube punto com"))
+        assertEquals(play("Tusa", App.SPOTIFY), MediaCmd.parse("reproduce la canción Tusa en spotify.com"))
+        assertEquals(play("Despacito", App.YOUTUBE), MediaCmd.parse("pon Despacito en el YouTube"))
+        assertEquals(play("La Bamba", App.SPOTIFY), MediaCmd.parse("reproduce La Bamba en la aplicación de Spotify"))
+        assertEquals(play("Despacito de Luis Fonsi", App.YOUTUBE), MediaCmd.parse("reproduce en youtube.com Despacito de Luis Fonsi"))
+        assertEquals(play("Despacito", App.SPOTIFY), MediaCmd.parse("Yeye reproduce Despacito en Spotify ye ye"))
+    }
+
+    @Test
     fun reproducirSinDecirLaApp() {
         assertEquals(play("Despacito"), MediaCmd.parse("ponme Despacito"))
         assertEquals(play("Despacito"), MediaCmd.parse("quiero escuchar Despacito"))

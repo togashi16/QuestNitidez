@@ -33,7 +33,7 @@ object YouTube {
                 maxChars = 3_000_000,
             ) { firstVideo(it) != null }
             versionRe.find(page)?.groupValues?.get(1)?.let { if (it != prefs.ytVersion) prefs.ytVersion = it }
-            firstVideo(page)
+            firstVideo(page) ?: anyVideo(page)
         } catch (_: Exception) {
             null
         }
@@ -55,8 +55,13 @@ object YouTube {
             body.toString().toByteArray(Charsets.UTF_8),
             maxChars = 600_000,
         ) { firstVideo(it) != null }
-        return if (code in 200..299) firstVideo(text) else null
+        return if (code in 200..299) firstVideo(text) ?: anyVideo(text) else null
     }
+
+    private val anyId = Regex("\"videoId\":\"([A-Za-z0-9_-]{11})\"")
+
+    /** Si YouTube cambio el formato de los resultados: el primer video que aparezca (sin titulo). */
+    fun anyVideo(text: CharSequence): Video? = anyId.find(text)?.let { Video(it.groupValues[1], null) }
 
     /** El primer video de los resultados (id y titulo). */
     fun firstVideo(text: CharSequence): Video? {

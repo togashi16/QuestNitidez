@@ -15,7 +15,8 @@ class Music(private val ctx: Context, private val prefs: Prefs) {
 
     /**
      * Lo que se va a abrir. [retry]: Spotify a veces solo abre y no reproduce si estaba
-     * cerrado; si a los segundos no suena nada, se le vuelve a pedir. [pressPlay]: abrir y darle play.
+     * cerrado; si a los segundos no suena nada, se le vuelve a pedir. [pressPlay]: si a los
+     * [pressAfterMs] no suena nada, le da play. [note]: que se encontro (para el historial).
      */
     data class Plan(
         val target: AppLauncher.Target,
@@ -24,6 +25,8 @@ class Music(private val ctx: Context, private val prefs: Prefs) {
         val missing: App?,
         val retry: Boolean,
         val pressPlay: Boolean,
+        val pressAfterMs: Long = 3_000,
+        val note: String? = null,
     )
 
     private val pm = ctx.packageManager
@@ -54,19 +57,41 @@ class Music(private val ctx: Context, private val prefs: Prefs) {
             return Plan(target(app, open), app, null, missing, retry = false, pressPlay = app != App.YOUTUBE)
         }
         return when (app) {
-            App.SPOTIFY -> {
-                val play = playFromSearch(App.SPOTIFY, q)
-                if (resolves(play)) Plan(target(app, play), app, null, missing, retry = true, pressPlay = false)
-                else Plan(target(app, Intent(Intent.ACTION_VIEW, Uri.parse("spotify:search:" + Uri.encode(q))).setPackage(app.pkg)),
-                    app, null, missing, retry = false, pressPlay = false)
-            }
+            App.SPOTIFY -> spotify(q, missing)
             App.YOUTUBE_MUSIC -> {
+                // Primero el video exacto (se reproduce solo); si no se encontro, que YouTube Music lo busque.
+                val v = YouTube.search(q, prefs)
                 val play = playFromSearch(App.YOUTUBE_MUSIC, q)
-                if (resolves(play)) Plan(target(app, play), app, null, missing, retry = true, pressPlay = false)
-                else youtube(q, music = true, missing = missing)
+                if (v == null && resolves(play)) Plan(target(app, play), app, null, missing, retry = true, pressPlay = false)
+                else youtube(q, v, music = true, missing = missing)
             }
-            App.YOUTUBE -> youtube(q, music = false, missing = missing)
+            App.YOUTUBE -> youtube(q, YouTube.search(q, prefs), music = false, missing = missing)
         }
+    }
+
+    /**
+     * Spotify no reproduce lo que le piden otras apps (solo abre su buscador), pero si abre y
+     * reproduce el enlace directo de una cancion: se busca ese enlace ([SpotifyLink]).
+     */
+    private fun spotify(q: String, missing: App?): Plan {
+        val app = App.SPOTIFY
+        val found = try {
+            SpotifyLink.find(q)
+        } catch (_: Exception) {
+            null
+        }
+        if (found != null) {
+            val track = view(Uri.parse(found.uri), app.pkg)
+            if (resolves(track)) {
+                return Plan(target(app, track), app, found.label, missing, retry = true, pressPlay = false,
+                    note = "🎵 Encontré «${found.label}» en Spotify")
+            }
+        }
+        val note = "⚠ No encontré «$q» exacta para Spotify; la busco ahí (tócala si no empieza sola)"
+        val play = playFromSearch(app, q)
+        if (resolves(play)) return Plan(target(app, play), app, null, missing, retry = true, pressPlay = false, note = note)
+        return Plan(target(app, view(Uri.parse("spotify:search:" + Uri.encode(q)), app.pkg)), app, null, missing,
+            retry = false, pressPlay = false, note = note)
     }
 
     /** "busca X en YouTube": abre los resultados sin reproducir. */
@@ -81,9 +106,8 @@ class Music(private val ctx: Context, private val prefs: Prefs) {
         return Plan(target(app, i), app, null, missing, retry = false, pressPlay = false)
     }
 
-    private fun youtube(q: String, music: Boolean, missing: App?): Plan {
+    private fun youtube(q: String, v: YouTube.Video?, music: Boolean, missing: App?): Plan {
         val app = if (music) App.YOUTUBE_MUSIC else App.YOUTUBE
-        val v = YouTube.search(q, prefs)
         val pkg = app.pkg.takeIf { installed(app) }
         val results = Uri.parse("https://www.youtube.com/results?search_query=" + Uri.encode(q))
         val options = if (v != null) {
@@ -98,7 +122,12 @@ class Music(private val ctx: Context, private val prefs: Prefs) {
         }
         // La primera que alguna app sepa abrir (si no, el navegador).
         val i = options.firstOrNull { resolves(it) } ?: options.last()
-        return Plan(target(app, i), app, v?.title?.let { shortTitle(it) }, missing, retry = false, pressPlay = false)
+        val title = v?.title?.let { shortTitle(it) }
+        val note = if (v != null) "🎵 Encontré «${title ?: v.id}» en YouTube"
+        else "⚠ No pude buscar «$q» en YouTube; abro los resultados"
+        // Si a los segundos el video no arranco solo, se le da play.
+        return Plan(target(app, i), app, title, missing, retry = false, pressPlay = v != null && pkg != null,
+            pressAfterMs = 6_000, note = note)
     }
 
     private fun view(uri: Uri, pkg: String?) = Intent(Intent.ACTION_VIEW, uri).apply { if (pkg != null) setPackage(pkg) }

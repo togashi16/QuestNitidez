@@ -57,11 +57,13 @@ object MediaCmd {
     private val politeStart = listOf(
         "me haces el favor de", "hazme el favor de", "por favor", "me puedes", "me podrias", "quiero que",
         "quisiera que", "puedes", "podrias", "oye", "porfa", "porfis", "ahora", "ahorita", "ya", "y", "me", "tu",
-        "rika", "rica", "este", "bueno", "pues", "ok", "okay", "oki", "hey", "plis", "please", "a ver",
+        "yeye", "ye ye", "lleye", "llelle", "yeyes", "este", "bueno", "pues", "ok", "okay", "oki", "hey", "plis", "please",
+        "a ver",
     ).map { it.split(" ") }
 
     private val politeEnd = listOf(
-        "por favor", "porfa", "porfis", "please", "plis", "rika", "rica", "ya", "ahora", "ahorita", "rapido", "gracias",
+        "por favor", "porfa", "porfis", "please", "plis", "yeye", "ye ye", "lleye", "llelle", "yeyes", "ya", "ahora",
+        "ahorita", "rapido", "gracias",
     ).map { it.split(" ") }
 
     private fun trimStart(ws: List<W>): List<W> {
@@ -118,8 +120,8 @@ object MediaCmd {
         val hasVolume = "volumen" in ws || ("voz" in ws && ("tu" in ws || "su" in ws))
         if (!hasVolume && first !in implicitVolume) return null
         val voice = (("tu" in ws || "su" in ws) && ("volumen" in ws || "voz" in ws)) ||
-            ws.any { it == "rika" || it == "rica" } || s.contains("de tu voz") ||
-            s.endsWith(" volumen de") // "baja el volumen de Rika" (el nombre se lo quedo el detector)
+            ws.any { it == "rika" || Wake.isName(it) } || s.contains("de tu voz") || s.contains(" ye ye") ||
+            s.endsWith(" volumen de") // "baja el volumen de Yeye" (el nombre se lo quedo el detector)
         // Nivel exacto: "volumen al 50", "volumen al máximo", "a la mitad".
         val number = ws.firstNotNullOfOrNull { it.toIntOrNull() }?.takeIf { it in 0..100 }
         val level: Level? = when {
@@ -187,21 +189,28 @@ object MediaCmd {
     ).map { (k, v) -> k.split(" ") to v }.sortedByDescending { it.first.size }
 
     private val prepositions = setOf("en", "por", "de", "desde", "con", "del", "usando")
+    private val appWords = setOf("app", "aplicacion", "aplicaciones", "pagina", "web")
 
-    /** Quita "en YouTube" / "por Spotify" y dice cual app pidieron. */
+    /** Lo que puede seguir al nombre: "youtube.com" (el reconocedor lo deja como "youtube com"). */
+    private val domainTails = listOf(listOf("punto", "com"), listOf("punto", "con"), listOf("com"), listOf("app"))
+
+    /** Quita "en YouTube" / "por Spotify" / "en youtube.com" / "en la app de YouTube" y dice cual app pidieron. */
     private fun extractApp(ws: List<W>): Pair<App?, List<W>> {
         val ns = ws.map { it.n }
         for (i in ns.indices) {
             for ((name, app) in appNames) {
                 if (i + name.size <= ns.size && ns.subList(i, i + name.size) == name) {
                     var from = i
-                    if (from > 0 && ns[from - 1] in prepositions) from--
-                    // "en la app de YouTube"
-                    if (from >= 2 && ns[from - 1] == "app" && ns[from - 2] in setOf("la", "el")) {
-                        from -= 2
-                        if (from > 0 && ns[from - 1] in prepositions) from--
-                    }
-                    return app to (ws.subList(0, from) + ws.subList(i + name.size, ws.size))
+                    // "la app de YouTube", "la aplicación YouTube"
+                    if (from >= 2 && ns[from - 1] in setOf("de", "del") && ns[from - 2] in appWords) from -= 2
+                    else if (from >= 1 && ns[from - 1] in appWords) from -= 1
+                    // "en el YouTube", "en la app..."
+                    if (from >= 2 && ns[from - 1] in setOf("la", "el") && ns[from - 2] in prepositions) from -= 2
+                    else if (from > 0 && ns[from - 1] in prepositions) from--
+                    var to = i + name.size
+                    domainTails.firstOrNull { t -> to + t.size <= ns.size && ns.subList(to, to + t.size) == t }
+                        ?.let { to += it.size }
+                    return app to (ws.subList(0, from) + ws.subList(to, ws.size))
                 }
             }
         }

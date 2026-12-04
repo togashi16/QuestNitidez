@@ -83,7 +83,7 @@ class MainActivity : Activity() {
     private val field = Color.parseColor("#22152B")
 
     private val testText =
-        "[excited] ¡Hola, hola! Soy Rika, tu asistente. Cuando me necesites, solo di mi nombre y pregúntame lo que quieras."
+        "[excited] ¡Hola, hola! Soy Rika, tu asistente. Cuando me necesites, di «Yeye» y pregúntame lo que quieras."
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -484,11 +484,11 @@ class MainActivity : Activity() {
 
     private fun refresh() {
         val canClose = CloserService.isEnabled(this)
-        closeStatus.text = if (canClose) "✔ Activado: di «Rika, cierra YouTube», «Rika, cierra la app» o «Rika, cierra todo»."
+        closeStatus.text = if (canClose) "✔ Activado: di «Yeye, cierra YouTube», «Yeye, cierra la app» o «Yeye, cierra todo»."
             else "Falta activar a Rika en Accesibilidad."
         closeStatus.setTextColor(if (canClose) accent2 else muted)
         val canOpen = AppLauncher.canOpenApps(this)
-        appsStatus.text = if (canOpen) "✔ Permiso listo: di «Rika, abre YouTube»." else "Falta el permiso «Mostrar sobre otras apps»."
+        appsStatus.text = if (canOpen) "✔ Permiso listo: di «Yeye, abre YouTube»." else "Falta el permiso «Mostrar sobre otras apps»."
         appsStatus.setTextColor(if (canOpen) accent2 else muted)
         val on = RikaService.running
         statusView.text = if (on) "● ${RikaState.status}" else "○ Apagada"
@@ -516,7 +516,7 @@ class MainActivity : Activity() {
         }
 
         root.addView(label("Rika ✨", 32f, accent, bold = true))
-        root.addView(label("Tu asistente alegre. Di «Rika» y pregúntale la hora, tu RAM, tu memoria… ¡o lo que quieras!", 15f, muted).apply {
+        root.addView(label("Tu asistente alegre. Di «Yeye» y pregúntale la hora, tu RAM, tu memoria… ¡o lo que quieras!", 15f, muted).apply {
             setPadding(0, dp(4), 0, dp(12))
         })
 
@@ -594,7 +594,7 @@ class MainActivity : Activity() {
         sound.addView(boostLabel)
         boostBar = seek(Prefs.MAX_BOOST, { prefs.voiceBoost = it; showSound() })
         sound.addView(boostBar)
-        sound.addView(hint("Mientras habla, Rika pone el volumen a ese nivel y luego lo regresa (con audífonos no lo sube). El refuerzo la hace sonar más fuerte que el máximo normal. También puedes decirle «Rika, habla más fuerte» o «habla más bajito». Prueba con «Probar voz»."))
+        sound.addView(hint("Mientras habla, Rika pone el volumen a ese nivel y luego lo regresa (con audífonos no lo sube). El refuerzo la hace sonar más fuerte que el máximo normal. También puedes decirle «Yeye, habla más fuerte» o «habla más bajito». Prueba con «Probar voz»."))
         sound.addView(section("Micrófono"))
         micLabel = label("", 14f, accent2, bold = true)
         sound.addView(micLabel)
@@ -656,9 +656,9 @@ class MainActivity : Activity() {
         // Abrir apps
         val apps = card()
         apps.addView(section("Abrir apps con la voz"))
-        apps.addView(hint("Di «Rika, abre WhatsApp», «Rika, ábreme la cámara»… Android solo deja que Rika abra apps estando en segundo plano si le das el permiso «Mostrar sobre otras apps». En Xiaomi activa también «Mostrar ventanas emergentes en segundo plano» (en Otros permisos)."))
+        apps.addView(hint("Di «Yeye, abre WhatsApp», «Yeye, ábreme la cámara»… Android solo deja que Rika abra apps estando en segundo plano si le das el permiso «Mostrar sobre otras apps». En Xiaomi activa también «Mostrar ventanas emergentes en segundo plano» (en Otros permisos)."))
         appsStatus = label("", 14f, muted, bold = true).apply { setPadding(0, dp(6), 0, 0) }
-        apps.addView(hint("Música y videos: «Rika, reproduce Despacito en YouTube», «pon a Bad Bunny en Spotify», «Rika, pausa», «siguiente», «súbele». Si no dices la app, usa la última que pediste."))
+        apps.addView(hint("Música y videos: «Yeye, reproduce Despacito en YouTube», «pon a Bad Bunny en Spotify», «Yeye, pausa», «siguiente», «súbele». Si no dices la app, usa la última que pediste."))
         apps.addView(appsStatus)
         apps.addView(button("Permitir abrir apps") { allowOpeningApps() }, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, dp(52)
@@ -668,7 +668,7 @@ class MainActivity : Activity() {
         // Clima
         val wx = card()
         wx.addView(section("Clima"))
-        wx.addView(hint("Pregúntale «Rika, ¿qué clima hace?», «¿va a llover mañana?», «¿necesito paraguas?», «¿cómo está el clima en Madrid?». Usa Open-Meteo: es gratis y no necesita llave."))
+        wx.addView(hint("Pregúntale «Yeye, ¿qué clima hace?», «¿va a llover mañana?», «¿necesito paraguas?», «¿cómo está el clima en Madrid?». Usa Open-Meteo: es gratis y no necesita llave."))
         weatherStatus = label("", 14f, accent2, bold = true).apply { setPadding(0, dp(6), 0, dp(6)) }
         wx.addView(weatherStatus)
         cityInput = input("Tu ciudad (ej. Guadalajara, México)")
@@ -682,7 +682,7 @@ class MainActivity : Activity() {
         // Cerrar apps
         val close = card()
         close.addView(section("Cerrar apps con la voz"))
-        close.addView(hint("Di «Rika, cierra YouTube», «Rika, cierra la app» (la que tienes en pantalla) o «Rika, cierra todo». Para apagar a Rika di «Rika, apágate» o «Rika, adiós»."))
+        close.addView(hint("Di «Yeye, cierra YouTube», «Yeye, cierra la app» (la que tienes en pantalla) o «Yeye, cierra todo». Para apagar a Rika di «Yeye, apágate» o «Yeye, adiós»."))
         close.addView(hint("Android no deja que una app cierre otras, así que Rika lo hace tocando «Forzar detención» por ti (verás la pantalla de ajustes un segundo). Para eso actívala en Accesibilidad. Con esto también abre apps sin el otro permiso."))
         close.addView(hint("Si al activarla sale «Configuración restringida»: toca «Info de Rika» → ⋮ → «Permitir configuración restringida», y vuelve a activarla."))
         close.addView(hint("Ojo: al forzar la detención de WhatsApp, Messenger, etc., no te llegan sus mensajes hasta que la vuelvas a abrir."))

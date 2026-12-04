@@ -24,7 +24,7 @@ object AppMatch {
         "el", "la", "los", "las", "lo", "mi", "mis", "tu", "un", "una", "app", "apps", "aplicacion",
         "aplicaciones", "de", "del", "programa", "juego"
     )
-    private val trailingJunk = setOf("porfa", "ahora", "ya", "rapido", "rika", "rica", "please", "porfis")
+    private val trailingJunk = setOf("porfa", "ahora", "ya", "rapido", "yeye", "please", "porfis")
 
     /** Que cerrar: la app que esta en pantalla, todas, o una por nombre. */
     sealed class Close {
@@ -42,14 +42,15 @@ object AppMatch {
         "esto", "eso", "esta", "este", "ese", "esa", "aqui", "actual", "abierta", "abierto", "ahorita", "ya", "ahora"
     )
     private val allWords = setOf("todo", "todas", "todos")
-    private val rikaNames = setOf("rika", "rica", "rikka", "erika")
+    private val rikaNames = setOf("rika", "rikka")
 
     /** "cierra YouTube" -> Named("youtube"); "cierra la app" -> Current; "cierra todo" -> All. */
     fun parseClose(command: String): Close? {
         val n = Wake.norm(command).removeSuffix(" por favor").trim()
         val m = closeVerbs.find(n) ?: return null
         val raw = m.groupValues[1].split(" ").filter { it.isNotBlank() }
-        if (raw.any { it in rikaNames }) return null // "cierra Rika" apaga a Rika (lo ve Wake.isStop)
+        // "cierra Rika" / "cierra Yeye" apaga a Rika (lo ve Wake.isStop)
+        if (raw.any { it in rikaNames || Wake.isName(it) } || Wake.isName(m.groupValues[1])) return null
         var words = raw
         while (words.isNotEmpty() && words.first() in leadingJunk) words = words.drop(1)
         while (words.isNotEmpty() && words.last() in trailingJunk) words = words.dropLast(1)
