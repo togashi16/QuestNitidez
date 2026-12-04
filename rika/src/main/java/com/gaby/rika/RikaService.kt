@@ -32,6 +32,8 @@ class RikaService : Service(), Ears.Listener {
         const val ACTION_SAY = "com.gaby.rika.SAY"     // decir un texto (prueba de voz)
         const val ACTION_HUSH = "com.gaby.rika.HUSH"   // callarse
         const val ACTION_RELOAD = "com.gaby.rika.RELOAD"
+        const val ACTION_HOLD = "com.gaby.rika.HOLD"       // suelta el micro (entrenando tu voz)
+        const val ACTION_RELEASE = "com.gaby.rika.RELEASE" // lo retoma
         const val EXTRA_TEXT = "text"
 
         private const val CHANNEL = "rika"
@@ -98,6 +100,19 @@ class RikaService : Service(), Ears.Listener {
             ACTION_SAY -> intent.getStringExtra(EXTRA_TEXT)?.takeIf { it.isNotBlank() }?.let { say(it) }
             ACTION_HUSH -> hush()
             ACTION_RELOAD -> { ears.reload(); if (mode == Mode.LISTENING) ears.resume() }
+            ACTION_HOLD -> {
+                ++turn
+                voice.stop()
+                mode = Mode.LISTENING
+                ears.hold(true)
+                setStatus("Entrenando tu voz…")
+            }
+            ACTION_RELEASE -> {
+                ears.hold(false)
+                ears.reload()
+                setStatus(IDLE)
+                if (mode == Mode.LISTENING) ears.resume()
+            }
             else -> if (mode == Mode.LISTENING) { setStatus(IDLE); ears.resume() }
         }
         return START_STICKY
@@ -133,6 +148,24 @@ class RikaService : Service(), Ears.Listener {
     }
 
     override fun onPartial(text: String) = RikaState.setHeard(text)
+
+    /** ¿Le hablan a Rika? (dijo su nombre con una pregunta, o acaba de decir «Rika»). */
+    override fun isForRika(text: String): Boolean {
+        if (mode != Mode.LISTENING || text.isBlank()) return false
+        if (SystemClock.elapsedRealtime() < attentionUntil) return true
+        return Wake.find(text)?.command?.isNotBlank() == true
+    }
+
+    /** «Solo mi voz»: alguien mas le hablo a Rika. No contesta; solo lo anota (si era para ella). */
+    override fun onNotYourVoice(text: String, similarity: Int, needed: Int) {
+        if (mode != Mode.LISTENING) return
+        val forRika = SystemClock.elapsedRealtime() < attentionUntil || Wake.find(text) != null
+        if (!forRika) return
+        RikaState.add(
+            "🔒 Oí «$text», pero no reconocí tu voz" +
+                if (similarity >= 0) " (se parece $similarity %, pido $needed %)." else " (fue muy cortito)."
+        )
+    }
 
     override fun onEarsProblem(message: String, fatal: Boolean) {
         RikaState.add("⚠ $message")
@@ -421,6 +454,11 @@ class RikaService : Service(), Ears.Listener {
         ears.pause()
         Chime.play(rising = true)
         RikaState.add("Tú: $question")
+        // Hora, fecha, bateria, RAM o memoria: se contesta al instante, sin preguntarle a Gemini.
+        Local.quick(question)?.let { DeviceInfo.localAnswer(this, it) }?.let {
+            say(it)
+            return
+        }
         setStatus("Pensando…")
         val snapshot = DeviceInfo.snapshot(this)
         val askWeather = Weather.isQuestion(question)

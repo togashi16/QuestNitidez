@@ -39,13 +39,13 @@ class RikaExtrasTest {
     @Test
     fun detectaCuandoDejasDeHablar() {
         val vad = Mic.Vad()
-        repeat(50) { assertNull(vad.feed(100.0, 20)) }   // ruido de fondo
+        repeat(50) { assertNull(vad.feed(100.0, false, 20)) }   // ruido de fondo
         var started = false
-        repeat(30) { if (vad.feed(3000.0, 20) == Mic.Vad.Event.START) started = true }
+        repeat(30) { if (vad.feed(3000.0, true, 20) == Mic.Vad.Event.START) started = true }
         assertTrue(started)
         assertTrue(vad.speaking)
         var ended = false
-        repeat(60) { if (vad.feed(100.0, 20) == Mic.Vad.Event.END) ended = true }
+        repeat(60) { if (vad.feed(100.0, false, 20) == Mic.Vad.Event.END) ended = true }
         assertTrue(ended)
         assertFalse(vad.speaking)
     }

@@ -11,6 +11,10 @@ object RikaState {
     @Volatile var heard: String = ""
         private set
 
+    /** Como esta escuchando (micro normal, micro de Rika, solo tu voz) y lo ultimo que paso. */
+    @Volatile var ears: String = ""
+        private set
+
     /** Nivel del microfono 0..1 (para la barrita de la app). */
     @Volatile var level: Float = 0f
         private set
@@ -33,6 +37,7 @@ object RikaState {
 
     fun setStatus(s: String) { status = s; changed() }
     fun setHeard(s: String) { heard = s; changed() }
+    fun setEars(s: String) { if (s != ears) { ears = s; changed() } }
 
     fun listen(l: () -> Unit) { listeners += l }
     fun unlisten(l: () -> Unit) { listeners -= l }

@@ -159,7 +159,9 @@ object DeviceInfo {
     }
 
     /** Respuestas sin internet para lo basico (si Gemini falla). */
-    fun localAnswer(ctx: Context, question: String): String? = when (Local.kind(question)) {
+    fun localAnswer(ctx: Context, question: String): String? = Local.kind(question)?.let { localAnswer(ctx, it) }
+
+    fun localAnswer(ctx: Context, kind: Local.Kind): String? = when (kind) {
         Local.Kind.HORA -> "[happy] ¡Son las ${time()}!"
         Local.Kind.FECHA -> "[happy] ¡Hoy es ${date()}!"
         Local.Kind.BATERIA -> battery(ctx)?.let {
@@ -167,7 +169,6 @@ object DeviceInfo {
         }
         Local.Kind.RAM -> ram(ctx).let { "[happy] Tienes ${gib(it.avail)} de RAM libres de ${gib(it.total)}." }
         Local.Kind.MEMORIA -> storage(ctx).let { "[happy] Te quedan ${gb(it.free)} libres de ${gb(it.total)} de memoria." }
-        null -> null
     }
 }
 
@@ -186,5 +187,26 @@ object Local {
             has("fecha", "que dia", "dia es hoy", "dia de hoy") -> Kind.FECHA
             else -> null
         }
+    }
+
+    /** Palabras de una pregunta simple de hora, fecha, bateria, RAM o memoria. */
+    private val simple = setOf(
+        "que", "cual", "cuanta", "cuanto", "cuantos", "cuantas", "es", "son", "la", "el", "los", "las", "de", "del",
+        "mi", "me", "te", "queda", "quedan", "tengo", "tiene", "tienes", "hay", "hora", "horas", "bateria", "pila",
+        "carga", "ram", "memoria", "almacenamiento", "espacio", "libre", "libres", "disponible", "celular", "telefono",
+        "cel", "dime", "dices", "decir", "puedes", "podrias", "sabes", "por", "favor", "fecha", "dia", "hoy",
+        "porcentaje", "nivel", "actual", "ahora", "ahorita", "exactamente", "y", "a", "oye", "en", "este", "al", "con",
+    )
+
+    /**
+     * Pregunta simple que Rika contesta al instante sin internet («¿qué hora es?», «¿cuánta
+     * batería tengo?»). Si trae algo mas («¿qué hora es en Japón?», «¿a qué hora juega el
+     * Madrid?») se la pasa a Gemini.
+     */
+    fun quick(question: String): Kind? {
+        val k = kind(question) ?: return null
+        val words = Wake.norm(question).split(" ").filter { it.isNotEmpty() }
+        if (words.isEmpty() || words.size > 8 || words.any { it !in simple }) return null
+        return k
     }
 }

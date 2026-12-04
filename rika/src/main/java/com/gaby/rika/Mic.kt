@@ -15,24 +15,50 @@ import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
 import java.io.IOException
+import java.util.concurrent.Executors
 import kotlin.math.log10
 import kotlin.math.sqrt
 import kotlin.math.tanh
 
 /**
- * Microfono amplificado (Android 13+): Rika graba ella misma con el micro que elegiste, sube el
- * volumen de tu voz (para oirte de lejos) y se lo pasa al reconocedor de Google por un "tubo".
- * Si el reconocedor no lo acepta, [Ears] lo nota y vuelve al micro normal.
+ * El microfono propio de Rika (Android 13+): graba ella misma con el micro que elegiste, sube el
+ * volumen de tu voz si se lo pediste y detecta cuando hablas (y cuando dejas de hablar).
+ *
+ * Cada frase se le pasa al reconocedor de Google por un "tubo" (solo mientras hablas: el ruido y
+ * el silencio no se mandan) y se guarda para sacar la huella de la voz ([Voiceprint]).
  */
-class Mic(private val ctx: Context, prefs: Prefs, private val events: Events) {
+class Mic(private val ctx: Context, prefs: Prefs, private val events: Events, private val analyzeVoice: Boolean) {
 
     interface Events {
-        /** Empezaste a hablar / dejaste de hablar (lo llama el hilo del micro). */
-        fun onSpeechStart()
-        fun onSpeechEnd()
+        /** Empezaste a hablar (lo llama el hilo del micro). */
+        fun onSpeechStart(id: Int)
+
+        /** Datos de una frase: al terminar ([Utterance.ended]) o cuando se piden con [snapshot]. */
+        fun onUtterance(u: Utterance)
     }
 
-    class Stats(val bytes: Long, val speechMs: Long)
+    /** Una frase: cuanto hablaste, que tanto sono a voz (y no a ruido) y su huella. */
+    class Utterance(val id: Int, val speechMs: Int, val voicedRatio: Float, val voice: Voiceprint.Sample?, val ended: Boolean)
+
+    /** Cuanto audio se llevo el reconocedor y cuanto se quedo sin leer. */
+    class PipeStats(val written: Long, val unread: Long)
+
+    private class Utt(val id: Int) {
+        var pcm = ShortArray(RATE)
+        var size = 0
+        var speechMs = 0
+        var loud = 0
+        var voiced = 0
+        var endedAt = 0L
+        var heard = false // ya paso por el tubo (no se le vuelve a pasar al reconocedor)
+
+        fun append(f: ShortArray, n: Int) {
+            if (size + n > MAX_UTT) return
+            if (size + n > pcm.size) pcm = pcm.copyOf(minOf(MAX_UTT, maxOf(size + n, pcm.size * 2)))
+            System.arraycopy(f, 0, pcm, size, n)
+            size += n
+        }
+    }
 
     private val gain = prefs.micGain / 10f
     private val deviceKey = prefs.micDevice
@@ -40,11 +66,21 @@ class Mic(private val ctx: Context, prefs: Prefs, private val events: Events) {
     private var rec: AudioRecord? = null
     private var thread: Thread? = null
     @Volatile private var running = false
-    private var write: ParcelFileDescriptor? = null // con lock
-    private val preroll = ArrayDeque<ByteArray>()   // con lock: lo que oyo entre una escucha y otra
-    private var bytes = 0L                          // con lock
-    private var speechMs = 0L                       // con lock
     private var lastLevelAt = 0L
+
+    // Todo esto, con lock
+    private var seq = 0
+    private val ring = ArrayDeque<ShortArray>()     // lo ultimo que oyo (para no cortar el inicio de la frase)
+    private var current: Utt? = null                // la frase que estas diciendo
+    private var pending: Utt? = null                // una frase que termino sin que nadie la oyera aun
+    private var write: ParcelFileDescriptor? = null // el lado del tubo donde escribe Rika
+    private var bound: Utt? = null                  // la frase que va por el tubo
+    private val backlog = ArrayDeque<ByteArray>()   // lo que el reconocedor aun no lee
+    private var headOffset = 0
+    private var written = 0L
+    private var closeWhenDrained = false
+    private var drainDeadline = 0L
+    private var lastUnread = 0L
 
     val isRunning get() = running
 
@@ -56,7 +92,7 @@ class Mic(private val ctx: Context, prefs: Prefs, private val events: Events) {
         val r = try {
             AudioRecord(
                 MediaRecorder.AudioSource.VOICE_RECOGNITION, RATE, AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT, maxOf(min * 2, 16_000)
+                AudioFormat.ENCODING_PCM_16BIT, maxOf(min * 2, 32_000)
             )
         } catch (_: Exception) {
             return false
@@ -92,62 +128,153 @@ class Mic(private val ctx: Context, prefs: Prefs, private val events: Events) {
         }
         rec = null
         synchronized(lock) {
-            closeWrite()
-            preroll.clear()
+            closeWriteLocked()
+            bound = null
+            ring.clear()
+            current = null
+            pending = null
         }
         RikaState.setLevel(0f)
     }
 
-    /** Abre un tubo nuevo para una escucha; devuelve el lado que lee el reconocedor. */
-    fun newSession(): ParcelFileDescriptor? {
+    /**
+     * Abre un tubo para el reconocedor con la frase que estas diciendo (o la que acaba de
+     * terminar y nadie oyo). Devuelve el lado que lee el reconocedor y el numero de frase
+     * (-1 si no hay ninguna).
+     */
+    fun openPipe(): Pair<ParcelFileDescriptor, Int>? {
         val pipe = try { ParcelFileDescriptor.createPipe() } catch (_: IOException) { return null }
         val (read, w) = pipe[0] to pipe[1]
-        // Sin bloquear: si el reconocedor no lee, se tira el audio en vez de colgar el micro.
+        // Sin bloquear: si el reconocedor no lee, el audio espera en [backlog] y el micro sigue.
         if (Build.VERSION.SDK_INT >= 30) {
             try { Os.fcntlInt(w.fileDescriptor, OsConstants.F_SETFL, OsConstants.O_NONBLOCK) } catch (_: Exception) {}
         }
-        synchronized(lock) {
-            closeWrite()
+        val now = SystemClock.elapsedRealtime()
+        val id = synchronized(lock) {
+            closeWriteLocked()
             write = w
-            bytes = 0
-            speechMs = 0
-            while (preroll.isNotEmpty()) writeLocked(preroll.removeFirst())
+            written = 0
+            lastUnread = 0
+            pending?.let { if (now - it.endedAt > PENDING_MAX_MS || it.heard) pending = null }
+            val u = pending ?: current?.takeIf { !it.heard }
+            bound = u
+            if (u != null) {
+                u.heard = true
+                enqueueLocked(u.pcm, u.size)
+                if (u === pending) {
+                    pending = null
+                    closeWhenDrained = true
+                    drainDeadline = now + DRAIN_MS + u.size * 1000L / RATE
+                }
+            }
+            flushLocked(now)
+            u?.id ?: -1
         }
-        return read
+        return read to id
     }
 
     /**
-     * Cierra el tubo (fin del audio) sin terminar la escucha: asi el reconocedor sabe que ya
-     * acabaste y da su resultado. Lo que digas despues se guarda para la siguiente escucha.
+     * Cierra el tubo. Con [keep], si la frase ya habia terminado se guarda para volver a
+     * intentarlo (p. ej. si el reconocedor estaba ocupado).
      */
-    fun finishInput() = synchronized(lock) { closeWrite() }
-
-    /** Termina la escucha actual y dice cuanto audio se llevo el reconocedor. */
-    fun endSession(): Stats = synchronized(lock) {
-        val s = Stats(bytes, speechMs)
-        closeWrite()
-        s
+    fun closePipe(keep: Boolean = false): PipeStats = synchronized(lock) {
+        val unread = if (write != null) backlogBytesLocked() else lastUnread
+        val st = PipeStats(written, unread)
+        val b = bound
+        if (keep && b != null) {
+            b.heard = false // se vuelve a intentar con la misma frase
+            if (b.endedAt > 0 && pending == null) pending = b
+        }
+        closeWriteLocked()
+        bound = null
+        st
     }
 
-    private fun closeWrite() {
+    /** ¿Hay una frase (en curso o recien terminada) esperando que la oigan? */
+    fun hasSpeech(): Boolean = synchronized(lock) {
+        current?.heard == false || pending?.let { !it.heard && SystemClock.elapsedRealtime() - it.endedAt <= PENDING_MAX_MS } == true
+    }
+
+    /** Pide la huella de la frase [id] tal como va (si aun no termina). */
+    fun snapshot(id: Int) {
+        val copy = synchronized(lock) {
+            val u = listOfNotNull(current, pending, bound).firstOrNull { it.id == id } ?: return
+            Utt(u.id).also { c ->
+                c.pcm = u.pcm.copyOf(u.size); c.size = u.size
+                c.speechMs = u.speechMs; c.loud = u.loud; c.voiced = u.voiced
+            }
+        }
+        analyzer.execute { events.onUtterance(summary(copy, ended = false)) }
+    }
+
+    private fun summary(u: Utt, ended: Boolean): Utterance {
+        val voice = if (analyzeVoice) try { Voiceprint.analyze(u.pcm, u.size) } catch (_: Exception) { null } else null
+        val ratio = if (u.loud > 0) u.voiced.toFloat() / u.loud else 0f
+        return Utterance(u.id, u.speechMs, ratio, voice, ended)
+    }
+
+    private fun closeWriteLocked() {
         write?.let { try { it.close() } catch (_: Exception) {} }
         write = null
+        backlog.clear()
+        headOffset = 0
+        closeWhenDrained = false
     }
 
-    private fun writeLocked(b: ByteArray) {
+    private fun backlogBytesLocked(): Long = backlog.sumOf { it.size.toLong() } - headOffset
+
+    private fun enqueueLocked(pcm: ShortArray, n: Int) {
+        var i = 0
+        while (i < n) {
+            val len = minOf(CHUNK, n - i)
+            val part = pcm.copyOfRange(i, i + len)
+            val out = ByteArray(len * 2)
+            amplify(part, len, gain, out)
+            backlog.addLast(out)
+            i += len
+        }
+    }
+
+    /** Escribe en el tubo lo que quepa; si la frase ya termino y todo se leyo, cierra el tubo. */
+    private fun flushLocked(now: Long) {
         val w = write ?: return
-        try {
-            val n = Os.write(w.fileDescriptor, b, 0, b.size)
-            if (n > 0) bytes += n
-        } catch (_: ErrnoException) {
-            // EAGAIN: el tubo esta lleno (el reconocedor no lee); EPIPE: ya lo cerro.
-        } catch (_: Exception) {
+        while (backlog.isNotEmpty()) {
+            val b = backlog.first()
+            val n = try {
+                Os.write(w.fileDescriptor, b, headOffset, b.size - headOffset)
+            } catch (e: ErrnoException) {
+                if (e.errno == OsConstants.EAGAIN) 0 else -1 // -1: el reconocedor ya cerro su lado
+            } catch (_: Exception) {
+                -1
+            }
+            if (n < 0) {
+                backlog.clear()
+                headOffset = 0
+                break
+            }
+            if (n == 0) break
+            written += n
+            headOffset += n
+            if (headOffset >= b.size) {
+                backlog.removeFirst()
+                headOffset = 0
+            }
+        }
+        if (closeWhenDrained && (backlog.isEmpty() || now >= drainDeadline)) {
+            // Fin del audio: asi el reconocedor sabe que ya terminaste y da su resultado.
+            lastUnread = backlogBytesLocked()
+            try { w.close() } catch (_: Exception) {}
+            write = null
+            backlog.clear()
+            headOffset = 0
+            closeWhenDrained = false
         }
     }
 
     private fun loop(r: AudioRecord) {
         try { Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO) } catch (_: Exception) {}
         val frame = ShortArray(FRAME)
+        val window = ShortArray(FRAME * 2) // los ultimos 40 ms, para saber si tiene tono de voz
         val vad = Vad()
         while (running) {
             val n = try { r.read(frame, 0, FRAME) } catch (_: Exception) { -1 }
@@ -157,54 +284,102 @@ class Mic(private val ctx: Context, prefs: Prefs, private val events: Events) {
             }
             val out = ByteArray(n * 2)
             val rms = amplify(frame, n, gain, out)
-            val ev = vad.feed(rms, n * 1000 / RATE)
-            synchronized(lock) {
-                if (write != null) {
-                    writeLocked(out)
-                    if (vad.speaking) speechMs += n * 1000L / RATE
-                } else {
-                    preroll.addLast(out)
-                    while (preroll.size > PREROLL_FRAMES) preroll.removeFirst()
-                }
-            }
+            System.arraycopy(window, n, window, 0, window.size - n)
+            System.arraycopy(frame, 0, window, window.size - n, n)
+            val loud = rms > vad.threshold()
+            val voiced = loud && isVoiced(window)
+            val ms = n * 1000 / RATE
+            val ev = vad.feed(rms, voiced, ms)
             val now = SystemClock.elapsedRealtime()
+            var started = -1
+            var ended: Utt? = null
+            synchronized(lock) {
+                val copy = frame.copyOf(n)
+                val cur = current
+                if (cur != null) {
+                    cur.append(copy, n)
+                    if (vad.speaking) cur.speechMs += ms
+                    if (loud) cur.loud++
+                    if (voiced) cur.voiced++
+                    if (write != null && bound === cur && !closeWhenDrained) backlog.addLast(out)
+                } else {
+                    ring.addLast(copy)
+                    while (ring.size > PREROLL_FRAMES) ring.removeFirst()
+                }
+                if (ev == Vad.Event.START && current == null) {
+                    val u = Utt(++seq)
+                    for (f in ring) {
+                        u.append(f, f.size)
+                    }
+                    u.speechMs = vad.loudMs
+                    u.loud = vad.loudMs / 20
+                    u.voiced = vad.voicedMs / 20
+                    ring.clear()
+                    current = u
+                    started = u.id
+                }
+                if (ev == Vad.Event.END) {
+                    val u = current
+                    if (u != null) {
+                        current = null
+                        u.endedAt = now
+                        ended = u
+                        if (write != null && bound === u) {
+                            closeWhenDrained = true
+                            drainDeadline = now + DRAIN_MS
+                        } else {
+                            pending = u // nadie la estaba oyendo: se guarda un ratito
+                        }
+                    }
+                }
+                flushLocked(now)
+            }
             if (now - lastLevelAt >= 100) {
                 lastLevelAt = now
                 RikaState.setLevel(levelOf(rms))
             }
-            if (ev == Vad.Event.START) events.onSpeechStart()
-            if (ev == Vad.Event.END) events.onSpeechEnd()
+            if (started >= 0) events.onSpeechStart(started)
+            ended?.let { u -> analyzer.execute { events.onUtterance(summary(u, ended = true)) } }
         }
     }
 
-    /** Detector de voz sencillo: compara con el ruido de fondo, que va aprendiendo. */
+    /**
+     * Detector de voz: compara con el ruido de fondo (que va aprendiendo) y pide que suene a voz
+     * (con tono), asi los golpes, aplausos o portazos no cuentan.
+     */
     class Vad {
         enum class Event { START, END }
 
         var speaking = false
             private set
-        private var floor = 120.0
-        private var loudMs = 0
+        var loudMs = 0
+            private set
+        var voicedMs = 0
+            private set
+        private var floor = 60.0
         private var quietMs = 0
         private var speechMs = 0
 
-        fun feed(rms: Double, ms: Int): Event? {
-            val threshold = maxOf(floor * 3.0, 350.0)
-            if (rms > threshold) {
+        fun threshold() = maxOf(floor * 3.0, MIN_THRESHOLD)
+
+        fun feed(rms: Double, voiced: Boolean, ms: Int): Event? {
+            if (rms > threshold()) {
                 loudMs += ms
+                if (voiced) voicedMs += ms
                 quietMs = 0
                 floor = floor * 0.999 + rms * 0.001
                 if (speaking) {
                     speechMs += ms
                     // Ruido fuerte que no para (tele, licuadora): se reaprende el fondo.
-                    if (speechMs > 15_000) {
+                    if (speechMs > MAX_SPEECH_MS) {
                         speaking = false
                         floor = rms
                         loudMs = 0
+                        voicedMs = 0
                         speechMs = 0
                         return Event.END
                     }
-                } else if (loudMs >= 200) {
+                } else if (loudMs >= START_MS && voicedMs >= VOICED_MS) {
                     speaking = true
                     speechMs = loudMs
                     return Event.START
@@ -212,11 +387,15 @@ class Mic(private val ctx: Context, prefs: Prefs, private val events: Events) {
             } else {
                 quietMs += ms
                 floor = if (rms < floor) floor * 0.9 + rms * 0.1 else floor * 0.99 + rms * 0.01
-                floor = floor.coerceAtLeast(20.0)
-                if (!speaking) loudMs = 0
-                if (speaking && quietMs >= 800) {
+                floor = floor.coerceAtLeast(15.0)
+                if (!speaking && quietMs >= 100) {
+                    loudMs = 0
+                    voicedMs = 0
+                }
+                if (speaking && quietMs >= END_MS) {
                     speaking = false
                     loudMs = 0
+                    voicedMs = 0
                     speechMs = 0
                     return Event.END
                 }
@@ -227,9 +406,55 @@ class Mic(private val ctx: Context, prefs: Prefs, private val events: Events) {
 
     companion object {
         const val RATE = 16_000
-        private const val FRAME = 320 // 20 ms
-        private const val PREROLL_FRAMES = 40 // 0,8 s
+        private const val FRAME = 320            // 20 ms
+        private const val PREROLL_FRAMES = 40    // 0,8 s antes de que empieces a hablar
         private const val KNEE = 0.6
+        private const val CHUNK = 3_200          // 0,2 s
+        private const val MAX_UTT = RATE * 16    // una frase de hasta 16 s
+        private const val DRAIN_MS = 2_500L      // si el reconocedor no lee, se corta igual
+        private const val PENDING_MAX_MS = 4_000L
+        private const val MIN_THRESHOLD = 150.0
+        private const val START_MS = 200
+        private const val VOICED_MS = 60
+        const val END_MS = 700                   // silencio para saber que terminaste
+        private const val MAX_SPEECH_MS = 15_000
+
+        /** Hilo para sacar la huella de voz sin trabar el micro. */
+        private val analyzer = Executors.newSingleThreadExecutor { r -> Thread(r, "rika-voz").apply { isDaemon = true } }
+
+        /**
+         * ¿Suena a voz (tiene tono, entre 70 y 400 Hz)? Autocorrelacion sobre la señal a la mitad
+         * de muestras (8 kHz) para que sea barato.
+         */
+        fun isVoiced(w: ShortArray): Boolean {
+            val m = w.size / 2
+            val x = DoubleArray(m) { (w[2 * it].toDouble() + w[2 * it + 1]) / 2 }
+            val minLag = 20  // 400 Hz a 8 kHz
+            val maxLag = 114 // 70 Hz
+            val len = m - maxLag
+            if (len <= 40) return false
+            var ea = 0.0
+            for (i in 0 until len) ea += x[i] * x[i]
+            if (ea <= 0) return false
+            // Se busca el pico despues de la primera bajada (si no, un zumbido grave parece voz).
+            var dipped = false
+            for (lag in minLag..maxLag) {
+                var dot = 0.0
+                var eb = 0.0
+                for (i in 0 until len) {
+                    val b = x[i + lag]
+                    dot += x[i] * b
+                    eb += b * b
+                }
+                val r = dot / (sqrt(ea * eb) + 1e-9)
+                if (!dipped) {
+                    if (r < 0.2) dipped = true
+                } else if (r > 0.5) {
+                    return true
+                }
+            }
+            return false
+        }
 
         /** Android 13+ deja pasarle al reconocedor un audio propio. */
         fun canBoost() = Build.VERSION.SDK_INT >= 33

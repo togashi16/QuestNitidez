@@ -1,5 +1,6 @@
 package com.gaby.rika
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.media.AudioFormat
@@ -13,10 +14,19 @@ import android.os.SystemClock
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
+import java.util.Locale
 
 /**
- * Los "oidos" de Rika: el reconocedor de voz de Android escuchando sin parar.
- * Todo corre en el hilo principal (asi lo exige SpeechRecognizer).
+ * Los "oidos" de Rika. Todo corre en el hilo principal (asi lo exige SpeechRecognizer).
+ *
+ * Dos formas de escuchar:
+ *  - Normal: el reconocedor de Android usa el microfono y escucha sin parar.
+ *  - Micro de Rika (Android 13+, para «solo mi voz» o mas sensibilidad): Rika graba ella misma,
+ *    detecta cuando hablas y solo entonces le pasa tu frase al reconocedor. Al terminar compara
+ *    la frase con tu huella de voz y, si no eres tu, la ignora.
+ *
+ * En las dos, en cuanto dejas de hablar (~0,7 s) contesta, sin esperar a que el reconocedor se
+ * decida solo.
  */
 class Ears(private val ctx: Context, private val prefs: Prefs, private val listener: Listener) {
 
@@ -25,62 +35,99 @@ class Ears(private val ctx: Context, private val prefs: Prefs, private val liste
         fun onHeard(alternatives: List<String>)
         fun onPartial(text: String)
         fun onEarsProblem(message: String, fatal: Boolean)
+
+        /** ¿La frase va para Rika? Entonces se contesta en cuanto dejas de hablar. */
+        fun isForRika(text: String): Boolean
+
+        /** Oyo una frase pero no era tu voz ([similarity] -1: muy corta para saber). */
+        fun onNotYourVoice(text: String, similarity: Int, needed: Int)
     }
 
     private val main = Handler(Looper.getMainLooper())
     private val am = ctx.getSystemService(AudioManager::class.java)
     private var sr: SpeechRecognizer? = null
+    private var srOwn = false // el reconocedor actual es para el micro de Rika
     private var active = false
-    private var sessionStart = 0L
-    private var quickFails = 0
-    private var clientErrors = 0
+    private var held = false
     private var onDeviceFailed = false
     private var weMuted = false
     private var muteHoldUntil = 0L
-
-    // Microfono amplificado (Android 13+)
-    private var mic: Mic? = null
-    private var source: ParcelFileDescriptor? = null
-    private var boostOff = false   // el reconocedor no lo acepto: micro normal hasta recargar
-    private var starved = 0        // escuchas en que el reconocedor no leyo nuestro audio
-    private var deaf = 0           // hablaste fuerte y no entendio nada
-    private var boostErrors = 0
-    private var stuck = 0          // el reconocedor no termino solo y hubo que usar lo que iba oyendo
-    private var lastPartial = ""
-    private var eofAt = 0L         // cuando se cerro el audio amplificado de esta escucha
     private var routedBt = false
 
-    private val micEvents = object : Mic.Events {
-        override fun onSpeechStart() { main.post { main.removeCallbacks(endOfAudio) } }
-        override fun onSpeechEnd() { main.post { endpointLater() } }
+    // ---- Modo normal
+    private var sessionStart = 0L
+    private var quickFails = 0
+    private var clientErrors = 0
+    private var lastPartial = ""
+    private var partialAt = 0L
+    private var loudAt = 0L
+    private var endOfSpeechAt = 0L
+    private var rmsFloor = 0f
+
+    // ---- Micro de Rika
+    private var own = false
+    private var ownOff = false // fallo en esta corrida: modo normal hasta recargar
+    private var mic: Mic? = null
+    private var micGen = 0
+    private var session: OwnSession? = null
+    private var source: ParcelFileDescriptor? = null
+    private val endedEarly = LinkedHashMap<Int, Mic.Utterance>()
+    private var profile: List<Voiceprint.Sample> = emptyList()
+    private var deaf = 0
+    private var errors = 0
+    private var starved = 0
+    private var busyRetryFor = -1
+
+    private class OwnSession(val id: Int, val startedAt: Long) {
+        var results: List<String>? = null
+        var partial = ""
+        var error = 0
+        var utt: Mic.Utterance? = null
+        var endAt = 0L
+        var timedOut = false
+        var waitingVoice = false
+        var voiceTimedOut = false
+        var done = false
     }
-
-    /** Por si el reconocedor no corta solo cuando terminas de hablar (con el micro amplificado). */
-    private val endpoint = Runnable { if (active && source != null) try { sr?.stopListening() } catch (_: Exception) {} }
-
-    /** Terminaste de hablar: se cierra el audio amplificado para que el reconocedor de su resultado. */
-    private val endOfAudio = Runnable {
-        if (active && source != null) {
-            if (eofAt < sessionStart) eofAt = SystemClock.elapsedRealtime()
-            mic?.finishInput()
-            main.removeCallbacks(endpoint)
-            main.postDelayed(endpoint, 1200)
-        }
-    }
-
-    /**
-     * Red de seguridad: si el reconocedor muestra lo que oye pero nunca da el resultado final,
-     * se usa lo ultimo que mostro. Asi Rika nunca se queda callada.
-     */
-    private val fromPartial = Runnable { finishFromPartial() }
 
     private val restartRunnable = Runnable { startSession() }
     private val watchdog = Runnable {
-        // Algunos reconocedores se cuelgan sin avisar: se reinicia.
-        endSource(Outcome.ERROR)
-        recreate()
-        restart(300)
+        // Algunos reconocedores se cuelgan sin avisar: se usa lo que llevaba oido y se reinicia.
+        if (lastPartial.isNotBlank()) finishFromPartial() else {
+            recreate()
+            restart(300)
+        }
     }
+
+    /** Modo normal: revisa cada 0,1 s si ya dejaste de hablar para contestar de inmediato. */
+    private val endpointCheck = object : Runnable {
+        override fun run() {
+            if (!active || own || lastPartial.isBlank()) return
+            val now = SystemClock.elapsedRealtime()
+            val stable = now - partialAt
+            val quiet = now - loudAt
+            val forRika = listener.isForRika(lastPartial)
+            val finish = if (forRika) {
+                (stable >= QUIET_MS && quiet >= QUIET_MS) || stable >= STABLE_MS ||
+                    (endOfSpeechAt >= partialAt && now - endOfSpeechAt >= FINAL_WAIT_MS)
+            } else {
+                stable >= OTHER_WAIT_MS
+            }
+            if (finish) finishFromPartial() else main.postDelayed(this, 100)
+        }
+    }
+
+    private val ownWatchdog = Runnable {
+        session?.let {
+            it.timedOut = true
+            it.voiceTimedOut = true
+            if (it.results == null) it.results = emptyList()
+            tryDeliver(it)
+        }
+        recreate()
+    }
+
+    private val ownResultTimeout = Runnable { session?.let { it.timedOut = true; tryDeliver(it) } }
 
     /** Cada segundo: si otra app empezo a sonar (YouTube, musica...), se le devuelve el volumen. */
     private val musicWatch = object : Runnable {
@@ -93,14 +140,25 @@ class Ears(private val ctx: Context, private val prefs: Prefs, private val liste
 
     val isActive get() = active
 
+
     /** No silenciar multimedia por un rato (Rika acaba de poner musica). */
     fun holdMute(ms: Long) {
         muteHoldUntil = SystemClock.elapsedRealtime() + ms
         if (weMuted) unmute()
     }
 
+    /** Suelta el microfono (p. ej. mientras entrenas tu voz en la app) y no lo retoma hasta [hold] false. */
+    fun hold(on: Boolean) {
+        held = on
+        if (on) {
+            pause()
+            destroyRecognizer()
+            mic = null
+        }
+    }
+
     fun resume() {
-        if (active) return
+        if (active || held) return
         if (!SpeechRecognizer.isRecognitionAvailable(ctx)) {
             listener.onEarsProblem(
                 "Este celular no tiene reconocimiento de voz. Instala o actualiza la app de Google.",
@@ -116,7 +174,9 @@ class Ears(private val ctx: Context, private val prefs: Prefs, private val liste
         syncMute()
         main.removeCallbacks(musicWatch)
         main.postDelayed(musicWatch, 1000)
-        startSession()
+        own = useOwnMic()
+        if (own) startOwn() else startSession()
+        showInfo()
     }
 
     fun pause() {
@@ -124,13 +184,14 @@ class Ears(private val ctx: Context, private val prefs: Prefs, private val liste
         active = false
         main.removeCallbacks(restartRunnable)
         main.removeCallbacks(watchdog)
+        main.removeCallbacks(endpointCheck)
         main.removeCallbacks(musicWatch)
-        main.removeCallbacks(endpoint)
-        main.removeCallbacks(endOfAudio)
-        main.removeCallbacks(fromPartial)
+        main.removeCallbacks(ownWatchdog)
+        main.removeCallbacks(ownResultTimeout)
         lastPartial = ""
         try { sr?.cancel() } catch (_: Exception) {}
-        endSource(Outcome.CANCELLED)
+        closeOwn()
+        endedEarly.clear()
         mic?.stop()
         RikaState.setLevel(0f)
         unmute()
@@ -139,14 +200,14 @@ class Ears(private val ctx: Context, private val prefs: Prefs, private val liste
     /** Ajustes cambiaron: se crea un reconocedor nuevo. */
     fun reload() {
         onDeviceFailed = false
-        boostOff = false
-        starved = 0; deaf = 0; boostErrors = 0; stuck = 0
+        ownOff = false
+        deaf = 0; errors = 0; starved = 0
         val was = active
         pause()
         destroyRecognizer()
         mic = null
         unrouteBt()
-        if (was) resume()
+        if (was) resume() else showInfo()
     }
 
     fun destroy() {
@@ -161,20 +222,36 @@ class Ears(private val ctx: Context, private val prefs: Prefs, private val liste
         routedBt = false
     }
 
-    // ----------------------------------------------------------------
+    private fun lockOn() = Mic.canBoost() && prefs.voiceLock && prefs.voiceProfile.isNotBlank()
+
+    /** Rika graba ella misma (Android 13+): para «solo mi voz» o para subir la sensibilidad. */
+    private fun useOwnMic() = Mic.canBoost() && !ownOff && !prefs.ownMicBroken && (lockOn() || prefs.micGain > 10)
+
+    private fun showInfo(extra: String = "") {
+        val base = when {
+            !active -> ""
+            own && lockOn() -> "🔒 Solo tu voz (exigencia ${strictName(prefs.voiceStrict)})"
+            own -> "🎙 Micrófono de Rika ×" + String.format(Locale("es"), "%.1f", prefs.micGain / 10f)
+            else -> "🎙 Micrófono normal"
+        }
+        RikaState.setEars(if (extra.isBlank() || base.isBlank()) base else "$base · $extra")
+    }
+
+    // ================================================================ Modo normal
 
     private fun startSession() {
-        if (!active) return
+        if (!active || own) return
         main.removeCallbacks(restartRunnable)
         main.removeCallbacks(watchdog)
+        main.removeCallbacks(endpointCheck)
         try {
-            main.removeCallbacks(fromPartial)
             lastPartial = ""
-            val audio = openSource() // antes de tomar el reconocedor: si falla, lo recrea
-            val r = sr ?: create().also { sr = it }
+            endOfSpeechAt = 0
+            val r = recognizer(ownMode = false)
             syncMute()
             sessionStart = SystemClock.elapsedRealtime()
-            r.startListening(intent(audio))
+            loudAt = sessionStart
+            r.startListening(recognizerIntent(ctx, prefs, null))
             main.postDelayed(watchdog, 30_000)
         } catch (e: Exception) {
             recreate()
@@ -184,15 +261,16 @@ class Ears(private val ctx: Context, private val prefs: Prefs, private val liste
 
     private fun restart(delayMs: Long) {
         main.removeCallbacks(restartRunnable)
-        if (active) main.postDelayed(restartRunnable, delayMs)
+        if (active && !own) main.postDelayed(restartRunnable, delayMs)
     }
 
-    private fun create(): SpeechRecognizer {
-        val onDevice = prefs.offlineAsr && !onDeviceFailed && Build.VERSION.SDK_INT >= 33 &&
-            SpeechRecognizer.isOnDeviceRecognitionAvailable(ctx)
-        val r = if (onDevice && Build.VERSION.SDK_INT >= 33) SpeechRecognizer.createOnDeviceSpeechRecognizer(ctx)
-        else SpeechRecognizer.createSpeechRecognizer(ctx)
-        r.setRecognitionListener(callbacks)
+    private fun recognizer(ownMode: Boolean): SpeechRecognizer {
+        sr?.let { if (srOwn == ownMode) return it }
+        destroyRecognizer()
+        val r = newRecognizer(ctx, prefs, onDeviceFailed)
+        r.setRecognitionListener(if (ownMode) ownCallbacks else callbacks)
+        srOwn = ownMode
+        sr = r
         return r
     }
 
@@ -203,93 +281,371 @@ class Ears(private val ctx: Context, private val prefs: Prefs, private val liste
         sr = null
     }
 
-    private fun boosting() = Mic.canBoost() && !boostOff && (prefs.micGain > 10 || prefs.micDevice.isNotBlank())
-
-    /** Con el micro amplificado: abre un tubo con tu voz mas fuerte para el reconocedor. */
-    private fun openSource(): ParcelFileDescriptor? {
-        endSource(Outcome.CANCELLED)
-        if (!boosting()) return null
-        val m = mic ?: Mic(ctx, prefs, micEvents).also { mic = it }
-        if (!m.isRunning && !m.start()) {
-            disableBoost("No pude abrir el micrófono amplificado; uso el normal.")
-            return null
-        }
-        val pfd = m.newSession()
-        if (pfd == null) m.stop() // sin tubo: que el reconocedor use el micro (y no pelear por el)
-        return pfd.also { source = it }
-    }
-
-    private enum class Outcome { HEARD, SILENCE, ERROR, CANCELLED }
-
-    /** Termina la escucha amplificada y revisa si el reconocedor de verdad la esta usando. */
-    private fun endSource(outcome: Outcome) {
-        main.removeCallbacks(endpoint)
-        main.removeCallbacks(endOfAudio)
-        val pfd = source ?: return
-        source = null
-        val stats = mic?.endSession()
-        try { pfd.close() } catch (_: Exception) {}
-        if (stats == null || outcome == Outcome.CANCELLED) return
-        // Tiempo que el tubo estuvo abierto (hasta que se cerro al terminar de hablar).
-        val lasted = (if (eofAt >= sessionStart) eofAt else SystemClock.elapsedRealtime()) - sessionStart
-        // Si el reconocedor lee el tubo se lleva ~32 KB por segundo; si no, se queda en el bufer (64 KB).
-        if (lasted >= 3500 && stats.bytes < 80_000) starved++ else if (stats.bytes >= 100_000) starved = 0
-        // Con musica sonando es normal que no entienda nada: eso no cuenta.
-        val music = try { am.isMusicActive } catch (_: Exception) { false }
-        if (outcome == Outcome.SILENCE && stats.speechMs >= 700 && !music) deaf++ else if (outcome == Outcome.HEARD) deaf = 0
-        if (outcome == Outcome.ERROR) boostErrors++ else boostErrors = 0
-        when {
-            starved >= 2 -> disableBoost("Tu reconocedor de voz no acepta el micrófono amplificado; uso el normal.")
-            deaf >= 4 -> disableBoost("Con el micrófono amplificado no te entendía; volví al normal. Prueba con menos sensibilidad.")
-            boostErrors >= 4 -> disableBoost("El micrófono amplificado dio errores; volví al normal.")
-        }
-    }
-
-    private fun disableBoost(why: String) {
-        if (boostOff) return
-        boostOff = true
-        mic?.stop()
-        mic = null
-        RikaState.setLevel(0f)
-        recreate()
-        listener.onEarsProblem(why, fatal = false)
-    }
-
-    private fun endpointLater() {
-        if (!active || source == null) return
-        main.removeCallbacks(endOfAudio)
-        main.postDelayed(endOfAudio, 700)
-    }
-
+    /** El reconocedor mostro lo que oia pero no dio el resultado a tiempo: se usa eso. */
     private fun finishFromPartial() {
         val text = lastPartial.trim()
         lastPartial = ""
+        main.removeCallbacks(endpointCheck)
         if (!active || text.isEmpty()) return
         main.removeCallbacks(watchdog)
-        val boosted = source != null
         try { sr?.cancel() } catch (_: Exception) {}
-        endSource(Outcome.HEARD)
-        if (boosted && ++stuck >= 2) {
-            disableBoost("Con el micrófono amplificado tu celular no terminaba de entender; volví al micrófono normal.")
-        }
         listener.onHeard(listOf(text))
         if (active) restart(60)
     }
 
-    private fun intent(audio: ParcelFileDescriptor? = null) = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-        putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-        putExtra(RecognizerIntent.EXTRA_LANGUAGE, prefs.language)
-        putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-        putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
-        putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, ctx.packageName)
-        if (prefs.offlineAsr) putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
-        if (audio != null && Build.VERSION.SDK_INT >= 33) {
-            putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE, audio)
-            putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_CHANNEL_COUNT, 1)
-            putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
-            putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_SAMPLING_RATE, Mic.RATE)
+    private val callbacks = object : RecognitionListener {
+        override fun onReadyForSpeech(params: Bundle?) {}
+        override fun onBeginningOfSpeech() {
+            // Mientras hablas, el vigilante espera un poco mas.
+            main.removeCallbacks(watchdog)
+            main.postDelayed(watchdog, 45_000)
+        }
+
+        override fun onRmsChanged(rmsdB: Float) {
+            RikaState.setLevel(((rmsdB + 2f) / 12f).coerceIn(0f, 1f))
+            // Fondo aprendido: lo que pase de el por 4 dB es que sigues hablando.
+            rmsFloor = if (rmsdB < rmsFloor) rmsFloor * 0.7f + rmsdB * 0.3f else rmsFloor * 0.995f + rmsdB * 0.005f
+            if (rmsdB > rmsFloor + 4f) loudAt = SystemClock.elapsedRealtime()
+        }
+
+        override fun onBufferReceived(buffer: ByteArray?) {}
+        override fun onEndOfSpeech() {
+            endOfSpeechAt = SystemClock.elapsedRealtime()
+        }
+
+        override fun onEvent(eventType: Int, params: Bundle?) {}
+
+        override fun onPartialResults(partialResults: Bundle?) {
+            val t = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim()
+            if (t.isNullOrBlank() || !active) return
+            listener.onPartial(t)
+            if (t != lastPartial) {
+                lastPartial = t
+                partialAt = SystemClock.elapsedRealtime()
+            }
+            main.removeCallbacks(endpointCheck)
+            main.postDelayed(endpointCheck, 100)
+        }
+
+        override fun onResults(results: Bundle?) {
+            main.removeCallbacks(watchdog)
+            main.removeCallbacks(endpointCheck)
+            if (!active) return
+            quickFails = 0
+            clientErrors = 0
+            val list = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                ?.map { it.trim() }?.filter { it.isNotBlank() }.orEmpty()
+            val heard = list.ifEmpty { listOfNotNull(lastPartial.trim().ifBlank { null }) }
+            lastPartial = ""
+            if (heard.isNotEmpty()) listener.onHeard(heard)
+            if (active) restart(60)
+        }
+
+        override fun onError(error: Int) {
+            main.removeCallbacks(watchdog)
+            main.removeCallbacks(endpointCheck)
+            if (!active) return
+            // Si ya iba oyendo algo, mejor usar eso que perderlo.
+            if (lastPartial.isNotBlank() && error != SpeechRecognizer.ERROR_RECOGNIZER_BUSY) {
+                finishFromPartial()
+                return
+            }
+            val lasted = SystemClock.elapsedRealtime() - sessionStart
+            if (error != SpeechRecognizer.ERROR_CLIENT) clientErrors = 0
+            when (error) {
+                SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> {
+                    // Silencio: normal. Si falla al instante muchas veces, se espera un poco.
+                    if (lasted < 1000) quickFails++ else quickFails = 0
+                    restart(if (quickFails > 3) minOf(10_000L, 500L * quickFails) else 60)
+                }
+                SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> {
+                    recreate(); restart(600)
+                }
+                SpeechRecognizer.ERROR_CLIENT -> {
+                    clientErrors++
+                    if (clientErrors >= 3) { recreate(); clientErrors = 0 }
+                    restart(300)
+                }
+                SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> noPermission()
+                SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT, SpeechRecognizer.ERROR_SERVER -> {
+                    quickFails++
+                    restart(minOf(30_000L, 2000L * quickFails))
+                }
+                SpeechRecognizer.ERROR_AUDIO -> {
+                    // Otro programa usa el micro (llamada, grabadora...): reintenta despues.
+                    quickFails++
+                    restart(minOf(15_000L, 1500L * quickFails))
+                }
+                SpeechRecognizer.ERROR_TOO_MANY_REQUESTS -> restart(10_000)
+                SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED, SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE -> {
+                    languageFailed()
+                    restart(500)
+                }
+                else -> {
+                    recreate(); restart(1000)
+                }
+            }
         }
     }
+
+    private fun noPermission() {
+        pause()
+        listener.onEarsProblem("Rika no tiene permiso de micrófono.", fatal = true)
+    }
+
+    private fun languageFailed() {
+        if (prefs.offlineAsr && !onDeviceFailed) {
+            onDeviceFailed = true
+            listener.onEarsProblem("El reconocimiento sin internet no tiene español; uso el normal.", fatal = false)
+        }
+        recreate()
+    }
+
+    // ================================================================ Micro de Rika
+
+    private fun startOwn() {
+        profile = Voiceprint.decode(prefs.voiceProfile) + Voiceprint.decode(prefs.voiceAdapt)
+        val m = mic ?: Mic(ctx, prefs, eventsFor(++micGen), analyzeVoice = lockOn()).also { mic = it }
+        if (!m.isRunning && !m.start()) {
+            fallBack("No pude abrir el micrófono de Rika; uso el normal.", persist = false)
+            return
+        }
+        main.removeCallbacks(restartRunnable)
+    }
+
+    private fun eventsFor(gen: Int) = object : Mic.Events {
+        override fun onSpeechStart(id: Int) {
+            main.post { if (gen == micGen && active && own && session == null) startOwnSession() }
+        }
+
+        override fun onUtterance(u: Mic.Utterance) {
+            main.post { if (gen == micGen && active && own) ownUtterance(u) }
+        }
+    }
+
+    /** Empezaste a hablar: se abre el tubo con tu frase y el reconocedor la escucha. */
+    private fun startOwnSession() {
+        val m = mic ?: return
+        if (session != null) return
+        val (pfd, id) = m.openPipe() ?: run {
+            fallBack("No pude pasarle el audio al reconocedor; uso el micrófono normal.", persist = false)
+            return
+        }
+        if (id < 0) {
+            m.closePipe()
+            try { pfd.close() } catch (_: Exception) {}
+            return
+        }
+        val now = SystemClock.elapsedRealtime()
+        val s = OwnSession(id, now)
+        session = s
+        source = pfd
+        endedEarly.remove(id)?.let { s.utt = it; s.endAt = now }
+        try {
+            val r = recognizer(ownMode = true)
+            syncMute()
+            r.startListening(recognizerIntent(ctx, prefs, pfd))
+        } catch (e: Exception) {
+            closeOwn()
+            recreate()
+            if (++errors >= 4) fallBack("El reconocedor de voz no aceptó el micrófono de Rika; volví al normal.", persist = true)
+            return
+        }
+        main.removeCallbacks(ownWatchdog)
+        main.postDelayed(ownWatchdog, 20_000)
+        if (s.endAt > 0) armResultTimeout(s)
+    }
+
+    private fun ownUtterance(u: Mic.Utterance) {
+        val s = session
+        if (s != null && s.id == u.id) {
+            if (u.ended || s.utt == null) s.utt = u
+            if (u.ended && s.endAt == 0L) {
+                s.endAt = SystemClock.elapsedRealtime()
+                armResultTimeout(s)
+            }
+            tryDeliver(s)
+            return
+        }
+        if (!u.ended) return
+        // Termino una frase que el reconocedor aun no oia (estaba ocupado): se oye en seguida.
+        endedEarly[u.id] = u
+        while (endedEarly.size > 3) endedEarly.remove(endedEarly.keys.first())
+        if (s == null) startOwnSession()
+    }
+
+    /** Terminaste de hablar: el reconocedor tiene un ratito para dar su resultado final. */
+    private fun armResultTimeout(s: OwnSession) {
+        main.removeCallbacks(ownResultTimeout)
+        main.postDelayed(ownResultTimeout, if (listener.isForRika(s.partial)) OWN_FINAL_FOR_RIKA_MS else OWN_FINAL_MS)
+    }
+
+    private val ownCallbacks = @SuppressLint("SwitchIntDef") object : RecognitionListener {
+        override fun onReadyForSpeech(params: Bundle?) {}
+        override fun onBeginningOfSpeech() {}
+        override fun onRmsChanged(rmsdB: Float) {} // la barrita la mueve Mic
+        override fun onBufferReceived(buffer: ByteArray?) {}
+        override fun onEndOfSpeech() {}
+        override fun onEvent(eventType: Int, params: Bundle?) {}
+
+        override fun onPartialResults(partialResults: Bundle?) {
+            val s = session ?: return
+            val t = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim()
+            if (t.isNullOrBlank()) return
+            s.partial = t
+            // Con «solo mi voz» no se muestra lo que dicen otros.
+            if (!lockOn()) listener.onPartial(t)
+        }
+
+        override fun onResults(results: Bundle?) {
+            val s = session ?: return
+            s.results = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                ?.map { it.trim() }?.filter { it.isNotBlank() }.orEmpty()
+            tryDeliver(s)
+        }
+
+        override fun onError(error: Int) {
+            val s = session ?: return
+            when (error) {
+                SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> {
+                    closeOwn()
+                    noPermission()
+                    return
+                }
+                SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> if (s.partial.isBlank() && busyRetryFor != s.id) {
+                    // Aun no soltaba la frase anterior: se reintenta una vez con la misma frase.
+                    busyRetryFor = s.id
+                    s.utt?.let { if (it.ended) endedEarly[s.id] = it }
+                    closeOwn(keep = true)
+                    recreate()
+                    main.postDelayed({ if (active && own && session == null) startOwnSession() }, 250)
+                    return
+                }
+                SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED, SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE -> languageFailed()
+            }
+            s.error = error
+            if (s.results == null) s.results = emptyList()
+            tryDeliver(s)
+        }
+    }
+
+    /** Cuando ya hay texto (o se acabo el tiempo) y huella de voz, se decide. */
+    private fun tryDeliver(s: OwnSession) {
+        if (s.done || s !== session) return
+        if (s.results == null && !s.timedOut) return
+        val texts = s.results.orEmpty().ifEmpty { listOfNotNull(s.partial.ifBlank { null }) }
+        if (lockOn() && texts.isNotEmpty() && s.utt == null && !s.voiceTimedOut) {
+            // El reconocedor termino antes que tu frase: se pide la huella de lo que va.
+            if (!s.waitingVoice) {
+                s.waitingVoice = true
+                mic?.snapshot(s.id)
+                main.postDelayed({ if (session === s) { s.voiceTimedOut = true; tryDeliver(s) } }, 800)
+            }
+            return
+        }
+        s.done = true
+        val stats = closeOwn()
+        checkHealth(s, texts, stats)
+        if (texts.isNotEmpty()) decide(texts, s.utt)
+        // Si mientras tanto empezaste otra frase, se escucha de una vez.
+        if (active && own && session == null && mic?.hasSpeech() == true) main.post { if (active && own && session == null) startOwnSession() }
+    }
+
+    private fun decide(texts: List<String>, u: Mic.Utterance?) {
+        if (!lockOn()) {
+            showInfo()
+            listener.onHeard(texts)
+            return
+        }
+        val needed = Voiceprint.similarity(Voiceprint.threshold(prefs.voiceStrict))
+        val v = u?.voice
+        if (v == null) {
+            // Muy corta para sacar la huella: solo se acepta si es solo el nombre («Rika»);
+            // la pregunta que sigue si se revisa.
+            if (Wake.norm(texts.first()).split(" ").size <= 2) listener.onHeard(texts)
+            else listener.onNotYourVoice(texts.first(), -1, needed)
+            return
+        }
+        val score = Voiceprint.score(profile, v)
+        val th = Voiceprint.threshold(prefs.voiceStrict)
+        val sim = Voiceprint.similarity(score)
+        if (score <= th) {
+            showInfo("tu voz ✔ $sim %")
+            adapt(v, score, th)
+            listener.onHeard(texts)
+        } else {
+            showInfo("otra voz ✖ $sim %")
+            listener.onNotYourVoice(texts.first(), sim, needed)
+        }
+    }
+
+    /** Frases tuyas muy claras se guardan para reconocerte mejor (en otros lugares o distancias). */
+    private fun adapt(v: Voiceprint.Sample, score: Double, th: Double) {
+        if (score > th * 0.6 || v.frames < 80) return
+        val list = (Voiceprint.decode(prefs.voiceAdapt) + v).takeLast(Voiceprint.MAX_ADAPT)
+        prefs.voiceAdapt = Voiceprint.encode(list)
+        profile = Voiceprint.decode(prefs.voiceProfile) + list
+    }
+
+    /** ¿El reconocedor de verdad oye el micro de Rika? Si no, se vuelve al normal y se avisa. */
+    @SuppressLint("InlinedApi") // son numeros fijos: comparar no falla en Android viejo
+    private fun checkHealth(s: OwnSession, texts: List<String>, st: Mic.PipeStats) {
+        val music = try { am.isMusicActive } catch (_: Exception) { false }
+        val u = s.utt
+        val silent = s.error == 0 || s.error == SpeechRecognizer.ERROR_NO_MATCH || s.error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
+        val network = s.error == SpeechRecognizer.ERROR_NETWORK || s.error == SpeechRecognizer.ERROR_NETWORK_TIMEOUT ||
+            s.error == SpeechRecognizer.ERROR_SERVER || s.error == SpeechRecognizer.ERROR_TOO_MANY_REQUESTS
+        if (texts.isNotEmpty()) {
+            deaf = 0
+            errors = 0
+        } else if (silent && u != null && u.speechMs >= 1_200 && u.voicedRatio >= 0.5f && !music) {
+            // Hablaste claro y no entendio nada (puede ser musica de otro aparato: por eso hacen falta varias).
+            deaf++
+        }
+        if (!silent && !network && texts.isEmpty()) errors++
+        // Terminaste de hablar y el reconocedor ni leyo tu frase: no acepta el micro de Rika.
+        if (s.endAt > 0 && st.unread > 32_000 && SystemClock.elapsedRealtime() - s.startedAt > 2_500) starved++
+        else if (st.written > 32_000) starved = 0
+        when {
+            starved >= 2 -> fallBack("Tu reconocedor de voz no acepta el micrófono de Rika; volví al normal.", persist = true)
+            deaf >= 5 -> fallBack("Con el micrófono de Rika tu celular no entendía nada; volví al normal por ahora.", persist = false)
+            errors >= 4 -> fallBack("El reconocedor de voz dio errores con el micrófono de Rika; volví al normal por ahora.", persist = false)
+        }
+    }
+
+    /** Cierra la escucha actual del micro de Rika (sin apagar el micro). */
+    private fun closeOwn(keep: Boolean = false): Mic.PipeStats {
+        main.removeCallbacks(ownWatchdog)
+        main.removeCallbacks(ownResultTimeout)
+        val had = session != null
+        session = null
+        if (had) try { sr?.cancel() } catch (_: Exception) {}
+        val st = mic?.closePipe(keep) ?: Mic.PipeStats(0, 0)
+        source?.let { try { it.close() } catch (_: Exception) {} }
+        source = null
+        return st
+    }
+
+    /** El micro de Rika no funciono en este celular: se usa el normal (y se avisa). */
+    private fun fallBack(why: String, persist: Boolean) {
+        if (persist) prefs.ownMicBroken = true
+        ownOff = true
+        val lock = lockOn()
+        closeOwn()
+        mic?.stop()
+        mic = null
+        own = false
+        RikaState.setLevel(0f)
+        recreate()
+        listener.onEarsProblem(
+            why + if (lock) " Por eso «solo mi voz» queda en pausa y te contesto a cualquier voz." else "",
+            fatal = false
+        )
+        showInfo()
+        if (active) startSession()
+    }
+
+    // ================================================================ Pitido
 
     /**
      * El reconocedor de Google suele pitar cada vez que empieza a escuchar. Para no oirlo se
@@ -321,117 +677,45 @@ class Ears(private val ctx: Context, private val prefs: Prefs, private val liste
         restoreVolume(ctx, prefs)
     }
 
-    private val callbacks = object : RecognitionListener {
-        override fun onReadyForSpeech(params: Bundle?) {}
-        override fun onBeginningOfSpeech() {
-            // Mientras hablas, el vigilante espera un poco mas.
-            main.removeCallbacks(watchdog)
-            main.postDelayed(watchdog, 45_000)
-        }
-        override fun onRmsChanged(rmsdB: Float) {
-            // Con el micro amplificado la barrita la mueve Mic.
-            if (source == null) RikaState.setLevel(((rmsdB + 2f) / 12f).coerceIn(0f, 1f))
-        }
-        override fun onBufferReceived(buffer: ByteArray?) {}
-        override fun onEndOfSpeech() {
-            // Con el micro amplificado algunos reconocedores esperan a que se acabe el audio.
-            if (source != null) {
-                main.removeCallbacks(endOfAudio)
-                main.post(endOfAudio)
-            }
-        }
-        override fun onEvent(eventType: Int, params: Bundle?) {}
-
-        override fun onPartialResults(partialResults: Bundle?) {
-            val t = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim()
-            if (t.isNullOrBlank()) return
-            listener.onPartial(t)
-            if (t != lastPartial) {
-                lastPartial = t
-                main.removeCallbacks(fromPartial)
-                main.postDelayed(fromPartial, if (source != null) PARTIAL_WAIT_BOOST_MS else PARTIAL_WAIT_MS)
-            }
-        }
-
-        override fun onResults(results: Bundle?) {
-            main.removeCallbacks(watchdog)
-            if (!active) return
-            quickFails = 0
-            clientErrors = 0
-            main.removeCallbacks(fromPartial)
-            lastPartial = ""
-            val list = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                ?.filter { it.isNotBlank() }.orEmpty()
-            if (source != null && list.isNotEmpty()) stuck = 0
-            endSource(if (list.isEmpty()) Outcome.SILENCE else Outcome.HEARD)
-            if (list.isNotEmpty()) listener.onHeard(list)
-            if (active) restart(60)
-        }
-
-        override fun onError(error: Int) {
-            main.removeCallbacks(watchdog)
-            if (!active) return
-            // Si ya iba oyendo algo, mejor usar eso que perderlo.
-            if (lastPartial.isNotBlank() && error != SpeechRecognizer.ERROR_RECOGNIZER_BUSY) {
-                main.removeCallbacks(fromPartial)
-                finishFromPartial()
-                return
-            }
-            val lasted = SystemClock.elapsedRealtime() - sessionStart
-            endSource(
-                when (error) {
-                    SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> Outcome.SILENCE
-                    SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> Outcome.CANCELLED
-                    else -> Outcome.ERROR
-                }
-            )
-            if (error != SpeechRecognizer.ERROR_CLIENT) clientErrors = 0
-            when (error) {
-                SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> {
-                    // Silencio: normal. Si falla al instante muchas veces, se espera un poco.
-                    if (lasted < 1000) quickFails++ else quickFails = 0
-                    restart(if (quickFails > 3) minOf(10_000L, 500L * quickFails) else 60)
-                }
-                SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> {
-                    recreate(); restart(600)
-                }
-                SpeechRecognizer.ERROR_CLIENT -> {
-                    clientErrors++
-                    if (clientErrors >= 3) { recreate(); clientErrors = 0 }
-                    restart(300)
-                }
-                SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> {
-                    active = false
-                    unmute()
-                    listener.onEarsProblem("Rika no tiene permiso de micrófono.", fatal = true)
-                }
-                SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT, SpeechRecognizer.ERROR_SERVER -> {
-                    quickFails++
-                    restart(minOf(30_000L, 2000L * quickFails))
-                }
-                SpeechRecognizer.ERROR_AUDIO -> {
-                    // Otro programa usa el micro (llamada, grabadora...): reintenta despues.
-                    quickFails++
-                    restart(minOf(15_000L, 1500L * quickFails))
-                }
-                SpeechRecognizer.ERROR_TOO_MANY_REQUESTS -> restart(10_000)
-                SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED, SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE -> {
-                    if (prefs.offlineAsr && !onDeviceFailed) {
-                        onDeviceFailed = true
-                        listener.onEarsProblem("El reconocimiento sin internet no tiene español; uso el normal.", fatal = false)
-                    }
-                    recreate(); restart(500)
-                }
-                else -> {
-                    recreate(); restart(1000)
-                }
-            }
-        }
-    }
-
     companion object {
-        private const val PARTIAL_WAIT_MS = 4_000L       // micro normal: el reconocedor casi siempre termina antes
-        private const val PARTIAL_WAIT_BOOST_MS = 2_200L // micro amplificado
+        private const val QUIET_MS = 700L          // silencio para contestar
+        private const val STABLE_MS = 1_300L       // el texto ya no cambia: terminaste
+        private const val FINAL_WAIT_MS = 350L     // tras el fin de voz, lo que se espera el resultado final
+        private const val OTHER_WAIT_MS = 3_500L   // frases que no son para Rika: sin prisa
+        private const val OWN_FINAL_FOR_RIKA_MS = 600L
+        private const val OWN_FINAL_MS = 1_500L
+
+        fun strictName(level: Int) = when (level) {
+            1 -> "muy baja"
+            2 -> "baja"
+            4 -> "alta"
+            5 -> "muy alta"
+            else -> "media"
+        }
+
+        fun newRecognizer(ctx: Context, prefs: Prefs, onDeviceFailed: Boolean = false): SpeechRecognizer {
+            val onDevice = prefs.offlineAsr && !onDeviceFailed && Build.VERSION.SDK_INT >= 33 &&
+                SpeechRecognizer.isOnDeviceRecognitionAvailable(ctx)
+            return if (onDevice && Build.VERSION.SDK_INT >= 33) SpeechRecognizer.createOnDeviceSpeechRecognizer(ctx)
+            else SpeechRecognizer.createSpeechRecognizer(ctx)
+        }
+
+        /** Pedido al reconocedor; con [audio], escucha ese tubo en vez del microfono (Android 13+). */
+        fun recognizerIntent(ctx: Context, prefs: Prefs, audio: ParcelFileDescriptor?) =
+            Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, prefs.language)
+                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
+                putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, ctx.packageName)
+                if (prefs.offlineAsr) putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+                if (audio != null && Build.VERSION.SDK_INT >= 33) {
+                    putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE, audio)
+                    putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_CHANNEL_COUNT, 1)
+                    putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
+                    putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_SAMPLING_RATE, Mic.RATE)
+                }
+            }
 
         /** Devuelve el volumen multimedia si Rika lo dejo silenciado (p. ej. si Android la cerro de golpe). */
         fun restoreVolume(ctx: Context, prefs: Prefs) {

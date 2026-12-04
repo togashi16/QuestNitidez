@@ -61,6 +61,12 @@ class MainActivity : Activity() {
     private lateinit var micLabel: TextView
     private lateinit var gainLabel: TextView
     private lateinit var gainBar: SeekBar
+    private lateinit var earsView: TextView
+    private lateinit var lockStatus: TextView
+    private lateinit var lockCheck: CheckBox
+    private lateinit var strictLabel: TextView
+    private lateinit var strictBar: SeekBar
+    private var trainer: VoiceTrainer? = null
     private val onLevel: (Float) -> Unit = { levelBar.progress = (it * 100).toInt() }
     private val io = Executors.newSingleThreadExecutor()
     private var testVoice: Voice? = null
@@ -95,6 +101,7 @@ class MainActivity : Activity() {
         RikaState.listenLevel(onLevel)
         refresh()
         showSound(syncBars = true)
+        showLock(syncBars = true)
     }
 
     override fun onPause() {
@@ -106,6 +113,8 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        trainer?.cancel()
+        trainer = null
         io.shutdown()
         testVoice?.release()
         super.onDestroy()
@@ -251,6 +260,107 @@ class MainActivity : Activity() {
             .show()
     }
 
+    // ---------------- Solo mi voz ----------------
+
+    private fun showLock(syncBars: Boolean = false) {
+        val trained = Voiceprint.decode(prefs.voiceProfile).size
+        val ok = Mic.canBoost()
+        if (syncBars) strictBar.progress = prefs.voiceStrict - 1
+        lockCheck.setOnCheckedChangeListener(null)
+        lockCheck.isChecked = prefs.voiceLock && trained > 0 && !prefs.ownMicBroken
+        lockCheck.isEnabled = ok && trained > 0
+        lockCheck.alpha = if (lockCheck.isEnabled) 1f else 0.4f
+        lockCheck.setOnCheckedChangeListener { _, on ->
+            prefs.voiceLock = on
+            if (on) prefs.ownMicBroken = false // se vuelve a intentar
+            showLock()
+            reloadEars()
+        }
+        val (text, good) = when {
+            !ok -> "Necesita Android 13 o más nuevo; en este celular Rika contesta a cualquier voz." to false
+            trained == 0 -> "Rika todavía no conoce tu voz. Toca «Entrenar mi voz»." to false
+            prefs.ownMicBroken -> ("⚠ Tu celular no dejó que Rika use su micrófono con el reconocedor de voz, así que " +
+                "contesta a cualquier voz. Puedes volver a intentarlo activando la casilla o entrenando otra vez.") to false
+            prefs.voiceLock -> "✔ Activado: solo te contesta a ti ($trained frases de tu voz)." to true
+            else -> "Apagado: contesta a cualquier voz. Ya conoce tu voz; activa la casilla." to false
+        }
+        lockStatus.text = text
+        lockStatus.setTextColor(if (good) accent2 else muted)
+        strictLabel.text = "Exigencia: ${Ears.strictName(prefs.voiceStrict)}"
+    }
+
+    private fun trainVoice() {
+        if (!Mic.canBoost()) {
+            toast("«Solo mi voz» necesita Android 13 o más nuevo.")
+            return
+        }
+        withPermissions { openTrainer() }
+    }
+
+    private fun openTrainer() {
+        val serviceWasOn = RikaService.running
+        if (serviceWasOn) startService(Intent(this, RikaService::class.java).setAction(RikaService.ACTION_HOLD))
+
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(24), dp(8), dp(24), dp(8))
+        }
+        val step = label("", 14f, muted)
+        val phrase = label("", 22f, accent, bold = true).apply { setPadding(0, dp(8), 0, dp(8)) }
+        val state = label("Preparando…", 15f, fg)
+        val bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            progressTintList = ColorStateList.valueOf(accent)
+            progressBackgroundTintList = ColorStateList.valueOf(field)
+        }
+        box.addView(step)
+        box.addView(phrase)
+        box.addView(state)
+        box.addView(bar, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(12)).apply { topMargin = dp(12) })
+        box.addView(hint("Habla como le hablas siempre, en un lugar sin ruido (sin tele ni música). Las primeras 3 frases cerca del celular y las otras 3 desde donde le hablas de lejos."))
+
+        var done = false
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("🎙 Entrenar mi voz")
+            .setView(box)
+            .setCancelable(false)
+            .setNegativeButton("Cancelar", null)
+            .create()
+        fun close() {
+            trainer?.cancel()
+            trainer = null
+            if (serviceWasOn && RikaService.running) {
+                startService(Intent(this, RikaService::class.java).setAction(RikaService.ACTION_RELEASE))
+            }
+            showLock()
+        }
+        dialog.setOnDismissListener { if (!done) close() }
+        val t = VoiceTrainer(this, prefs, object : VoiceTrainer.Ui {
+            override fun phrase(index: Int, total: Int, text: String, far: Boolean) {
+                step.text = "Frase ${index + 1} de $total · " + if (far) "desde lejos (2 o 3 pasos)" else "cerca del celular"
+                phrase.text = "«$text»"
+            }
+
+            override fun status(text: String) { state.text = text }
+            override fun level(v: Float) { bar.progress = (v * 100).toInt() }
+
+            override fun finished(ok: Boolean, message: String) {
+                done = true
+                close()
+                step.text = if (ok) "¡Listo!" else "No se pudo"
+                phrase.text = if (ok) "✔ Ya conozco tu voz" else "✖"
+                state.text = message
+                bar.progress = 0
+                RikaState.add((if (ok) "🔒 " else "⚠ ") + message)
+                dialog.getButton(AlertDialog.BUTTON_NEGATIVE)?.text = "Cerrar"
+            }
+        })
+        trainer = t
+        dialog.show()
+        // Un momentito para que Rika suelte el micrófono.
+        window.decorView.postDelayed({ if (trainer === t) t.start() }, 700)
+    }
+
     private fun saveCity() {
         val city = cityInput.text.toString().trim()
         prefs.weatherCity = city
@@ -389,6 +499,9 @@ class MainActivity : Activity() {
         val h = RikaState.heard
         heardView.text = if (on && h.isNotBlank()) "Oí: «$h»" else ""
         heardView.visibility = if (heardView.text.isEmpty()) View.GONE else View.VISIBLE
+        earsView.text = if (on) RikaState.ears else ""
+        earsView.visibility = if (earsView.text.isEmpty()) View.GONE else View.VISIBLE
+        if (::lockStatus.isInitialized && trainer == null) showLock()
         val lines = RikaState.log().takeLast(14)
         logView.text = if (lines.isEmpty()) "Aquí verás lo que le preguntes y lo que te responde." else lines.joinToString("\n\n")
     }
@@ -422,6 +535,8 @@ class MainActivity : Activity() {
         }
         lrow.addView(levelBar, LinearLayout.LayoutParams(0, dp(10), 1f).apply { marginStart = dp(8) })
         status.addView(lrow)
+        earsView = label("", 12f, muted).apply { setPadding(0, dp(4), 0, 0) }
+        status.addView(earsView)
         val row = row().apply { setPadding(0, dp(12), 0, 0) }
         toggle = button("Activar Rika", filled = true) { toggleRika() }
         askBtn = button("🎤 Preguntar") { send(RikaService.ACTION_ASK) }
@@ -450,6 +565,24 @@ class MainActivity : Activity() {
         conv.addView(logView)
         root.addView(conv)
 
+        // Solo mi voz
+        val lockCard = card()
+        lockCard.addView(section("🔒 Solo mi voz"))
+        lockCard.addView(hint("Entrena a Rika con tu voz y solo te contestará a ti: no hace caso a otras personas, a la tele ni a los ruidos. Tu voz se queda en este celular."))
+        lockStatus = label("", 14f, muted, bold = true).apply { setPadding(0, dp(6), 0, dp(2)) }
+        lockCard.addView(lockStatus)
+        lockCheck = check("Contestar solo a mi voz")
+        lockCard.addView(lockCheck)
+        strictLabel = label("", 14f, fg).apply { setPadding(0, dp(6), 0, 0) }
+        lockCard.addView(strictLabel)
+        strictBar = seek(4, { prefs.voiceStrict = it + 1; showLock() })
+        lockCard.addView(strictBar)
+        lockCard.addView(button("🎙 Entrenar mi voz", filled = true) { trainVoice() }, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, dp(52)
+        ).apply { topMargin = dp(6) })
+        lockCard.addView(hint("Si a veces no te reconoce (por ejemplo de muy lejos o con ruido), baja la exigencia o vuelve a entrenarla; en la conversación verás «no reconocí tu voz» con qué tanto se parecía. No es infalible como una huella digital: alguien con una voz muy parecida a la tuya podría pasar."))
+        root.addView(lockCard)
+
         // Volumen y microfono
         val sound = card()
         sound.addView(section("Volumen de Rika"))
@@ -472,7 +605,7 @@ class MainActivity : Activity() {
         sound.addView(gainLabel)
         gainBar = seek(Prefs.MAX_GAIN - 10, { prefs.micGain = it + 10; showSound() }, onDone = { reloadEars() })
         sound.addView(gainBar)
-        sound.addView(hint("×1 es el micrófono normal. Súbela para que te oiga desde lejos (Android 13+); si entiende mal, tarda en contestar o se activa con el ruido, bájala. Mira la barrita 🎤 de arriba: al hablarle debe moverse bastante. Si tu celular no acepta el micrófono amplificado, Rika te avisa y vuelve sola al normal."))
+        sound.addView(hint("×1 es el micrófono normal. Súbela para que te oiga desde lejos (Android 13+); si entiende mal o se activa con el ruido, bájala. Mira la barrita 🎤 de arriba: al hablarle debe moverse bastante. Si tu celular no acepta el micrófono de Rika, ella te avisa y vuelve sola al normal."))
         root.addView(sound)
 
         // Llaves

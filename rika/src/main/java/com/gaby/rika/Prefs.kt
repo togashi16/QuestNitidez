@@ -87,6 +87,31 @@ class Prefs(ctx: Context) {
         get() = sp.getInt("mic_gain", 10).coerceIn(10, MAX_GAIN)
         set(v) = sp.edit().putInt("mic_gain", v.coerceIn(10, MAX_GAIN)).apply()
 
+    /** Huella de tu voz (las frases que grabaste al entrenar). Solo en este celular. */
+    var voiceProfile: String
+        get() = str("voice_profile", "")
+        set(v) = put("voice_profile", v)
+
+    /** Frases tuyas muy claras que Rika fue guardando para reconocerte mejor. */
+    var voiceAdapt: String
+        get() = str("voice_adapt", "")
+        set(v) = put("voice_adapt", v)
+
+    /** Contestar solo a tu voz. */
+    var voiceLock: Boolean
+        get() = sp.getBoolean("voice_lock", false)
+        set(v) = sp.edit().putBoolean("voice_lock", v).apply()
+
+    /** Que tanto se tiene que parecer a tu voz: 1 (muy poco) a 5 (mucho). */
+    var voiceStrict: Int
+        get() = sp.getInt("voice_strict", Voiceprint.DEFAULT_STRICTNESS).coerceIn(1, 5)
+        set(v) = sp.edit().putInt("voice_strict", v.coerceIn(1, 5)).apply()
+
+    /** El reconocedor de este celular no acepto el micro de Rika: se usa el normal. */
+    var ownMicBroken: Boolean
+        get() = sp.getBoolean("own_mic_broken", false)
+        set(v) = sp.edit().putBoolean("own_mic_broken", v).apply()
+
     /** Ultima app de musica que pediste por nombre (para "pon Despacito" sin decir donde). */
     var lastPlayer: String
         get() = str("last_player", "")
