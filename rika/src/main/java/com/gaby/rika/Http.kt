@@ -16,6 +16,7 @@ object Http {
         headers: Map<String, String> = mapOf("Accept" to "application/json"),
     ): Response {
         val c = URL(url).openConnection() as HttpURLConnection
+        var reusable = false // leida completa: la conexion se queda abierta para la siguiente
         try {
             c.connectTimeout = connectMs
             c.readTimeout = readMs
@@ -23,9 +24,21 @@ object Http {
             val code = c.responseCode
             val stream = if (code in 200..299) c.inputStream else c.errorStream
             val bytes = stream?.use { it.readBytes() } ?: ByteArray(0)
+            reusable = stream != null
             return Response(code, bytes, c.contentType)
         } finally {
-            c.disconnect()
+            if (!reusable) c.disconnect()
+        }
+    }
+
+    /**
+     * Abre ya la conexion con [url] (sin mandar nada tuyo) para que la siguiente peticion al mismo
+     * servidor no espere el saludo seguro (TLS). Bloquea: llamarlo en segundo plano.
+     */
+    fun warm(url: String) {
+        try {
+            get(url, connectMs = 5_000, readMs = 5_000, headers = emptyMap())
+        } catch (_: Exception) {
         }
     }
 
@@ -78,6 +91,7 @@ object Http {
         readMs: Int = 45_000,
     ): Response {
         val c = URL(url).openConnection() as HttpURLConnection
+        var reusable = false
         try {
             c.requestMethod = "POST"
             c.doOutput = true
@@ -89,9 +103,12 @@ object Http {
             val code = c.responseCode
             val stream = if (code in 200..299) c.inputStream else c.errorStream
             val bytes = stream?.use { it.readBytes() } ?: ByteArray(0)
+            reusable = stream != null
             return Response(code, bytes, c.contentType)
         } finally {
-            c.disconnect()
+            // disconnect() cierra el socket: solo si algo fallo. Si no, la conexion se reusa
+            // (cada respuesta de Gemini o trozo de voz de Fish se ahorra volver a conectarse).
+            if (!reusable) c.disconnect()
         }
     }
 }

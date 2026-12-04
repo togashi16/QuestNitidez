@@ -8,10 +8,10 @@ class Prefs(ctx: Context) {
     private val sp = ctx.applicationContext.getSharedPreferences("rika", Context.MODE_PRIVATE)
 
     init {
-        // 1.5: el micro amplificado dejo a Rika sin contestar en algunos celulares; vuelve a ×1
-        // (normal) una sola vez. Se puede subir otra vez en la app.
-        if (!sp.getBoolean("mig_mic_15", false)) {
-            sp.edit().putInt("mic_gain", 10).putBoolean("mig_mic_15", true).apply()
+        // 1.14: ya no hay «solo mi voz» ni micro de Rika: se borra la huella de tu voz y esos ajustes
+        // (las llaves de Gemini y Fish Audio no se tocan).
+        if (OLD_KEYS.any { sp.contains(it) }) {
+            sp.edit().apply { OLD_KEYS.forEach { remove(it) } }.apply()
         }
     }
 
@@ -82,45 +82,6 @@ class Prefs(ctx: Context) {
         get() = str("mic_device", "")
         set(v) = put("mic_device", v)
 
-    /** Sensibilidad del micro en decimos: 10 = ×1 (normal) ... 60 = ×6. */
-    var micGain: Int
-        get() = sp.getInt("mic_gain", 10).coerceIn(10, MAX_GAIN)
-        set(v) = sp.edit().putInt("mic_gain", v.coerceIn(10, MAX_GAIN)).apply()
-
-    /** Huella de tu voz (las frases que grabaste al entrenar). Solo en este celular. */
-    var voiceProfile: String
-        get() = str("voice_profile", "")
-        set(v) = put("voice_profile", v)
-
-    /** Frases tuyas muy claras que Rika fue guardando para reconocerte mejor. */
-    var voiceAdapt: String
-        get() = str("voice_adapt", "")
-        set(v) = put("voice_adapt", v)
-
-    /** Contestar solo a tu voz. */
-    var voiceLock: Boolean
-        get() = sp.getBoolean("voice_lock", false)
-        set(v) = sp.edit().putBoolean("voice_lock", v).apply()
-
-    /** Que tanto se tiene que parecer a tu voz: 1 (muy poco) a 5 (mucho). */
-    var voiceStrict: Int
-        get() = sp.getInt("voice_strict", Voiceprint.DEFAULT_STRICTNESS).coerceIn(1, 5)
-        set(v) = sp.edit().putInt("voice_strict", v.coerceIn(1, 5)).apply()
-
-    /** El reconocedor de este celular no acepto el micro de Rika: se usa el normal. */
-    var ownMicBroken: Boolean
-        get() = sp.getBoolean("own_mic_broken", false)
-        set(v) = sp.edit().putBoolean("own_mic_broken", v).apply()
-
-    /**
-     * Quien pasa a texto lo que oye el micro de Rika (lo elige la prueba al entrenar tu voz):
-     * "" = el reconocedor normal del celular, [PIPE_ON_DEVICE], [PIPE_GEMINI] o el nombre de un
-     * reconocedor instalado (p. ej. el de Google).
-     */
-    var pipeRecognizer: String
-        get() = str("pipe_recognizer", "")
-        set(v) = put("pipe_recognizer", v)
-
     /** Reconocedor para el micro normal que ya te entendio ("" = el del celular). */
     var normalRecognizer: String
         get() = str("normal_recognizer", "")
@@ -159,9 +120,12 @@ class Prefs(ctx: Context) {
         const val DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
         const val DEFAULT_FISH_MODEL = "s3-pro"
         const val MAX_BOOST = 12
-        const val MAX_GAIN = 60
-        const val PIPE_ON_DEVICE = "ondevice"
-        const val PIPE_GEMINI = "gemini"
+
+        /** Ajustes de «solo mi voz» y del micro de Rika (quitados en la 1.14). */
+        private val OLD_KEYS = listOf(
+            "mic_gain", "mig_mic_15", "voice_profile", "voice_adapt", "voice_lock", "voice_strict",
+            "own_mic_broken", "pipe_recognizer",
+        )
 
         private val hexId = Regex("[0-9a-fA-F]{32}")
 

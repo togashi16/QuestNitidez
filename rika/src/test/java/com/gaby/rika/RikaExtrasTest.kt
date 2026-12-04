@@ -22,35 +22,6 @@ class RikaExtrasTest {
     }
 
     @Test
-    fun amplificaSinTronar() {
-        val input = shortArrayOf(1000, -1000, 20000, -30000, 0)
-        val out = ByteArray(input.size * 2)
-        Mic.amplify(input, input.size, 3f, out)
-        fun sample(i: Int) = ((out[2 * i + 1].toInt() shl 8) or (out[2 * i].toInt() and 0xFF)).toShort().toInt()
-        assertTrue(sample(0) in 2998..3002)
-        assertTrue(sample(1) in -3002..-2998)
-        assertTrue(sample(2) in 19_000..32_767)   // limitado, no se pasa del maximo
-        assertTrue(sample(3) in -32_768..-19_000)
-        assertEquals(0, sample(4))
-        assertTrue(Mic.levelOf(32768.0) > 0.99f)
-        assertEquals(0f, Mic.levelOf(0.0))
-    }
-
-    @Test
-    fun detectaCuandoDejasDeHablar() {
-        val vad = Mic.Vad()
-        repeat(50) { assertNull(vad.feed(100.0, false, 20)) }   // ruido de fondo
-        var started = false
-        repeat(30) { if (vad.feed(3000.0, true, 20) == Mic.Vad.Event.START) started = true }
-        assertTrue(started)
-        assertTrue(vad.speaking)
-        var ended = false
-        repeat(60) { if (vad.feed(100.0, false, 20) == Mic.Vad.Event.END) ended = true }
-        assertTrue(ended)
-        assertFalse(vad.speaking)
-    }
-
-    @Test
     fun primerVideoDeYouTube() {
         val page = "...\"itemSectionRenderer\":{\"contents\":[{\"videoRenderer\":{\"videoId\":\"kJQP7kiw5Fk\"," +
             "\"thumbnail\":{},\"title\":{\"runs\":[{\"text\":\"Luis Fonsi - Despacito ft. Daddy Yankee \\u0026 \\\"amigos\\\"\"}]}}}"

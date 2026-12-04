@@ -51,8 +51,7 @@ class MicTest(private val ctx: Context, private val prefs: Prefs, private val ui
         if (cancelled) return
         if (i >= list.size) {
             ui.finished(false, "Ningún reconocedor de voz de tu celular me entendió con el micrófono normal:\n" +
-                notes.joinToString("\n") + "\n\nRevisa que la app de Google esté actualizada y que tenga permiso de micrófono. " +
-                "Mientras, puedes usar «Solo mi voz» (con el micrófono de Rika).")
+                notes.joinToString("\n") + "\n\nRevisa que la app de Google esté actualizada y que tenga permiso de micrófono.")
             return
         }
         val c = list[i]
@@ -116,7 +115,7 @@ class MicTest(private val ctx: Context, private val prefs: Prefs, private val ui
             override fun onError(error: Int) = finish(null, Ears.errorName(error))
         })
         try {
-            r.startListening(Ears.recognizerIntent(ctx, prefs, null, preferOffline = c.offline))
+            r.startListening(Ears.recognizerIntent(ctx, prefs, preferOffline = c.offline))
         } catch (e: Exception) {
             finish(null, "no arrancó (${e.javaClass.simpleName})")
             return

@@ -33,7 +33,7 @@ class RikaService : Service(), Ears.Listener {
         const val ACTION_SAY = "com.gaby.rika.SAY"     // decir un texto (prueba de voz)
         const val ACTION_HUSH = "com.gaby.rika.HUSH"   // callarse
         const val ACTION_RELOAD = "com.gaby.rika.RELOAD"
-        const val ACTION_HOLD = "com.gaby.rika.HOLD"       // suelta el micro (entrenando tu voz)
+        const val ACTION_HOLD = "com.gaby.rika.HOLD"       // suelta el micro (probando el micro en la app)
         const val ACTION_RELEASE = "com.gaby.rika.RELEASE" // lo retoma
         const val ACTION_MEDIA_UNLOCKED = "com.gaby.rika.MEDIA_UNLOCKED" // ya desbloqueaste: pone la musica
         const val EXTRA_TEXT = "text"
@@ -44,6 +44,7 @@ class RikaService : Service(), Ears.Listener {
 
         /** Tras una respuesta de Gemini, "otra", "sigue" o "dale" son para la platica, no la musica. */
         private const val CHAT_FOLLOW_MS = 45_000L
+        private const val WARM_EVERY_MS = 20_000L
         private const val HOLD_MAX_MS = 6 * 60_000L
         const val IDLE = "Escuchando… di «Mia» y tu pregunta"
 
@@ -58,6 +59,8 @@ class RikaService : Service(), Ears.Listener {
 
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor()
+    private val net = Executors.newFixedThreadPool(2)
+    private var warmedAt = 0L
     private lateinit var prefs: Prefs
     private lateinit var ears: Ears
     private lateinit var voice: Voice
@@ -76,7 +79,7 @@ class RikaService : Service(), Ears.Listener {
     private val resumeRunnable = Runnable { if (mode == Mode.LISTENING) ears.resume() }
     private val holdTimeout = Runnable { releaseHold() }
 
-    /** Termino (o se abandono) el entrenamiento de tu voz: vuelve a escuchar. */
+    /** Termino (o se abandono) la prueba del micro en la app: vuelve a escuchar. */
     private fun releaseHold() {
         main.removeCallbacks(holdTimeout)
         ears.hold(false)
@@ -122,7 +125,7 @@ class RikaService : Service(), Ears.Listener {
                 voice.stop()
                 mode = Mode.LISTENING
                 ears.hold(true)
-                setStatus("Entrenando tu voz…")
+                setStatus("Probando el micrófono…")
                 // Si la app se cierra a media prueba y no avisa, Rika no se queda sorda para siempre.
                 main.removeCallbacks(holdTimeout)
                 main.postDelayed(holdTimeout, HOLD_MAX_MS)
@@ -167,24 +170,28 @@ class RikaService : Service(), Ears.Listener {
         if (hit.command.isBlank()) listenForQuestion() else handleCommand(hit.command)
     }
 
-    override fun onPartial(text: String) = RikaState.setHeard(text)
+    override fun onPartial(text: String) {
+        RikaState.setHeard(text)
+        if (isForRika(text)) warmUp()
+    }
+
+    /**
+     * Mientras todavia hablas, abre la conexion con Gemini y con Fish Audio: al terminar tu frase
+     * la pregunta sale de inmediato (sin esperar a conectarse). No se manda nada tuyo.
+     */
+    private fun warmUp() {
+        val now = SystemClock.elapsedRealtime()
+        if (closed || now - warmedAt < WARM_EVERY_MS) return
+        warmedAt = now
+        if (prefs.geminiKey.isNotBlank()) net.execute { Http.warm("https://generativelanguage.googleapis.com/") }
+        if (prefs.fishKey.isNotBlank()) net.execute { Http.warm("https://api.fish.audio/") }
+    }
 
     /** ¿Le hablan a Rika? (dijo su nombre con una pregunta, o acaba de decir «Mia»). */
     override fun isForRika(text: String): Boolean {
         if (mode != Mode.LISTENING || text.isBlank()) return false
         if (SystemClock.elapsedRealtime() < attentionUntil) return true
         return Wake.find(text)?.command?.isNotBlank() == true
-    }
-
-    /** «Solo mi voz»: alguien mas le hablo a Rika. No contesta; solo lo anota (si era para ella). */
-    override fun onNotYourVoice(text: String, similarity: Int, needed: Int) {
-        if (mode != Mode.LISTENING) return
-        val forRika = SystemClock.elapsedRealtime() < attentionUntil || Wake.find(text) != null
-        if (!forRika) return
-        RikaState.add(
-            "🔒 Oí «$text», pero no reconocí tu voz" +
-                if (similarity >= 0) " (se parece $similarity %, pido $needed %)." else " (fue muy cortito)."
-        )
     }
 
     override fun onEarsProblem(message: String, fatal: Boolean) {
@@ -201,13 +208,12 @@ class RikaService : Service(), Ears.Listener {
         voice.stop()
         mode = Mode.LISTENING
         main.removeCallbacks(resumeRunnable)
-        // Con el micro de Rika no se apaga nada: si ya estas diciendo la pregunta, no se pierde.
-        val keepMic = ears.listensWithOwnMic
-        if (!keepMic) ears.pause()
+        ears.pause()
         Chime.play(rising = true)
+        warmUp()
         setStatus("¿Sí? Te escucho…")
         attentionUntil = SystemClock.elapsedRealtime() + ATTENTION_MS
-        if (!keepMic) main.postDelayed(resumeRunnable, 350)
+        main.postDelayed(resumeRunnable, 350)
         main.postDelayed({
             if (mode == Mode.LISTENING && SystemClock.elapsedRealtime() >= attentionUntil) setStatus(IDLE)
         }, ATTENTION_MS + 200)
@@ -710,6 +716,7 @@ class RikaService : Service(), Ears.Listener {
         try { ears.destroy() } catch (_: Exception) {}
         try { voice.release() } catch (_: Exception) {}
         worker.shutdownNow()
+        net.shutdownNow()
         try { wakeLock?.release() } catch (_: Exception) {}
         RikaState.setStatus("Apagada")
         RikaState.setHeard("")
