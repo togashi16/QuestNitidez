@@ -66,6 +66,9 @@ class LockPlayerActivity : Activity() {
         /** Pausa, continuar y siguiente cuando el video suena aqui. False si no hay video aqui. */
         fun handle(key: MediaCmd.Key): Boolean = current?.get()?.control(key) ?: false
 
+        /** ¿Suena el video aquí? null si no hay video en la pantalla de bloqueo. */
+        fun playingHere(): Boolean? = current?.get()?.let { a -> if (a.web != null) a.playing else null }
+
         /**
          * Enciende la pantalla y muestra el reproductor encima del bloqueo. Se pide de dos formas:
          * como notificacion de pantalla completa (como las alarmas: Android la abre sola aunque la

@@ -27,7 +27,15 @@ object MediaCmd {
         data class Play(val query: String, val app: App?, val video: Boolean = false) : Cmd()
         /** "busca X en YouTube": abre la busqueda sin reproducir. */
         data class Search(val query: String, val app: App) : Cmd()
-        data class Control(val key: Key) : Cmd()
+        /** Pausa, siguiente... en la app que suena ([app] si la dijiste: "la siguiente en Spotify"). */
+        data class Control(val key: Key, val app: App? = null) : Cmd()
+        /**
+         * "Continúa", "continúa con la canción", "sigue": si la música está en pausa, sigue donde
+         * iba; si ya está sonando, pasa a la siguiente. Siempre en la app que estaba sonando.
+         */
+        data class Continue(val app: App? = null) : Cmd()
+        /** "Reproduce la última canción que estaba escuchando"; [play] false: "¿cuál fue la última canción?". */
+        data class Last(val app: App? = null, val play: Boolean = true) : Cmd()
         /** [voice] = el volumen de la voz de Rika; si no, el multimedia del celular. */
         data class Volume(val voice: Boolean, val level: Level) : Cmd()
     }
@@ -37,7 +45,7 @@ object MediaCmd {
         ws = trimEnd(trimStart(ws))
         if (ws.isEmpty()) return null
         val s = ws.joinToString(" ") { it.n }
-        return parseVolume(s) ?: parseControl(s) ?: parseOpenAndPlay(ws, s) ?: parsePlay(ws)
+        return parseVolume(s) ?: parseControl(ws) ?: parseLast(ws) ?: parseOpenAndPlay(ws, s) ?: parsePlay(ws)
     }
 
     // ---------------- Palabras ----------------
@@ -141,8 +149,7 @@ object MediaCmd {
 
     // ---------------- Pausa, siguiente... ----------------
 
-    private const val THING = "(?: (?:a )?(?:la|el|esta|este|esa|ese) (?:musica|cancion|video|rola|tema|reproduccion|cancioncita))?" +
-        "(?: (?:en |de |a |el |la )?(?:youtube|spotify|youtube music))?"
+    private const val THING = "(?: (?:a |con )?(?:la|el|esta|este|esa|ese) (?:musica|cancion|video|rola|tema|reproduccion|cancioncita))?"
 
     private val pause = Regex(
         "^(?:pausa|pausala|pausalo|pausar|pon pausa|ponle pausa|ponla en pausa|ponlo en pausa|dale pausa|stop)$THING$|" +
@@ -150,15 +157,24 @@ object MediaCmd {
             " (?:a )?(?:la|el|esta|este|esa|ese) (?:musica|cancion|video|rola|tema|reproduccion)$"
     )
     private val resume = Regex(
-        "^(?:continua|continuala|continualo|reanuda|reanudala|reanudalo|despausa|despausala|dale play|play|reproduce|reproducela|" +
-            "quita la pausa|quitale la pausa|quitale pausa|sigue|siguele)$THING$|" +
-            "^(?:sigue|siguele|continua) (?:con )?(?:la|el) (?:musica|cancion|video|rola)$"
+        "^(?:reanuda|reanudala|reanudalo|despausa|despausala|dale play|play|reproduce|reproducela|" +
+            "quita la pausa|quitale la pausa|quitale pausa)$THING$|" +
+            "^(?:vuelve a poner|pon|ponle|dale) play$"
+    )
+    private val goOn = Regex(
+        "^(?:continua|continuala|continualo|continuemos|sigue|siguele|siguela|seguimos|sigamos|dale)$THING$|" +
+            "^(?:continua|sigue|siguele|seguimos|sigamos) (?:con )?(?:la|el|las|los) (?:musica|cancion|canciones|video|videos|rola|rolas|tema|reproduccion)$|" +
+            "^(?:continua|sigue) (?:reproduciendo|tocando|sonando|poniendo)(?: (?:la|el) (?:musica|cancion|video|rola))?$|" +
+            "^(?:que siga|que continue) (?:la|el) (?:musica|cancion|video|rola)$"
     )
     private val next = Regex(
-        "^(?:(?:pon|ponme|pasa a|cambia a|salta a|ve a|vete a) )?(?:la )?siguiente(?: cancion| rola| video| tema)?$|" +
+        "^(?:(?:pon|ponme|ponle|pasa a|pasate a|cambia a|salta a|ve a|vete a|continua con|sigue con|siguele con|seguimos con|" +
+            "dale a|dale con|reproduce|reproduceme|quiero escuchar|quiero oir) )?(?:la |el )?siguiente" +
+            "(?: (?:cancion|rola|video|tema|pista))?(?: por favor)?$|" +
+            "^(?:(?:pon|ponme|dale|reproduce) )?(?:la|el) que sigue(?: por favor)?$|" +
             "^(?:pasa|pasale|pasala|salta|saltate|saltala|saltale|brinca|brincate|brincale|cambia|cambiale|cambiala|adelanta|skip|skipea)" +
             "(?: (?:la|esta|el|este|esa|de|a la))? (?:cancion|rola|video|tema)$|" +
-            "^(?:otra cancion|otra rola|pon otra|ponme otra|pon otra cancion|ponme otra cancion|next|siguiente por favor)$"
+            "^(?:otra|otra cancion|otra rola|pon otra|ponme otra|pon otra cancion|ponme otra cancion|next|siguiente por favor)(?: por favor)?$"
     )
     private val previous = Regex(
         "^(?:(?:pon|ponme|regresa a|vuelve a|ve a|regresate a) )?(?:la )?(?:cancion |rola |video )?anterior(?: cancion| rola| video)?$|" +
@@ -166,12 +182,78 @@ object MediaCmd {
             "^(?:la de antes|la cancion de antes|pon la de antes|ponme la de antes)$"
     )
 
-    private fun parseControl(s: String): Cmd? = when {
-        pause.matches(s) -> Cmd.Control(Key.PAUSE)
-        next.matches(s) -> Cmd.Control(Key.NEXT)
-        previous.matches(s) -> Cmd.Control(Key.PREVIOUS)
-        resume.matches(s) -> Cmd.Control(Key.RESUME)
-        else -> null
+    /** Pausa, siguiente, continúa... (con o sin la app: "la siguiente en Spotify"). */
+    private fun parseControl(all: List<W>): Cmd? {
+        val (app, ws) = extractApp(all)
+        val s = ws.joinToString(" ") { it.n }
+        return when {
+            s.isEmpty() -> null
+            pause.matches(s) -> Cmd.Control(Key.PAUSE, app)
+            next.matches(s) -> Cmd.Control(Key.NEXT, app)
+            previous.matches(s) -> Cmd.Control(Key.PREVIOUS, app)
+            goOn.matches(s) -> Cmd.Continue(app)
+            resume.matches(s) -> Cmd.Control(Key.RESUME, app)
+            else -> null
+        }
+    }
+
+    // ---------------- La última canción ----------------
+
+    private val lastWords = setOf("ultima", "ultimo", "ultimita", "ultimas")
+    private val lastLead = setOf(
+        "pon", "ponme", "ponle", "reproduce", "reproduceme", "reproducir", "toca", "tocame", "dale", "vuelve", "volver",
+        "regresa", "regresame", "quiero", "escuchar", "oir", "a", "poner", "otra", "vez", "la", "el", "lo", "las",
+        "cancion", "musica", "rola", "tema", "video", "que", "puedes", "podrias", "me", "por", "favor",
+    )
+    private val questionLead = setOf("cual", "como", "que", "dime", "sabes", "se", "llama", "llamaba", "fue", "era")
+    private val listening = setOf(
+        "escuchando", "oyendo", "viendo", "escuche", "escuchamos", "oi", "puse", "pusiste", "pusimos", "pedi", "sono",
+        "sonando", "sonaba", "estaba", "estabamos", "estuve", "estuvimos", "te", "hace", "rato", "antes", "de", "en",
+    )
+
+    /**
+     * "Reproduce la última canción (que estaba escuchando)", "pon la última", "vuelve a poner la
+     * canción que estaba escuchando", "¿cuál fue la última canción?". No: "lo último de Bad Bunny".
+     */
+    private val ambiguousWords = setOf(
+        "otra", "otro", "dale", "sigue", "siguele", "siguela", "seguimos", "sigamos",
+        "continua", "continuala", "continualo", "continuemos",
+    )
+
+    /** "Otra", "sigue", "dale" solitos: pueden ser para la plática (otro chiste, sigue contando). */
+    fun ambiguous(text: String): Boolean {
+        val ns = Wake.norm(text).split(' ').filter { it.isNotBlank() && it !in setOf("mia", "por", "favor", "porfa") }
+        return ns.size == 1 && ns[0] in ambiguousWords
+    }
+
+    private fun parseLast(all: List<W>): Cmd? {
+        val (app, ws) = extractApp(all)
+        val ns = ws.map { it.n }
+        if (ns.isEmpty()) return null
+        val i = ns.indexOfFirst { it in lastWords }
+        val heard = ns.indexOfFirst { it in setOf("escuchando", "oyendo", "escuche", "sonando", "sonaba") }
+        val k = if (i >= 0) i else heard
+        if (k < 0) return null
+        val before = ns.subList(0, k)
+        val after = ns.subList(k + 1, ns.size)
+        // "lo último de Bad Bunny", "la última canción de Shakira": lo más nuevo de alguien, no la última que oíste.
+        if (i >= 0 && after.contains("de") && !(after.containsAll(listOf("hace", "rato")))) return null
+        if (after.any { it !in listening && it !in lastLead }) return null
+        val question = before.firstOrNull() in setOf("cual", "como", "dime", "sabes") ||
+            (before.firstOrNull() == "que" && before.getOrNull(1) in setOf("cancion", "rola", "musica", "tema", "video"))
+        if (before.any { it !in lastLead && it !in questionLead && it !in listening }) return null
+        val music = (before + after).any { it in setOf("cancion", "musica", "rola", "tema", "video", "canciones") }
+        val verb = before.any { it in setOf("pon", "ponme", "ponle", "reproduce", "reproduceme", "toca", "tocame", "dale", "vuelve", "regresa", "regresame", "quiero", "poner") }
+        if (i < 0) {
+            // Sin «última»: "pon la canción que estaba escuchando", "reproduce lo que estaba oyendo".
+            val whatIWas = verb && before.containsAll(listOf("lo", "que"))
+            if (!(music || whatIWas) || !(verb || question)) return null
+            val was = before.any { it in setOf("estaba", "estabamos", "estuve", "estuvimos") }
+            if (!was && ns[k] !in setOf("escuche", "sonando", "sonaba")) return null
+        } else if (!music && !verb && !question) {
+            return null
+        }
+        return Cmd.Last(app, play = !question)
     }
 
     // ---------------- Reproducir ----------------

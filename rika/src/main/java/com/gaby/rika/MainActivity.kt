@@ -53,6 +53,7 @@ class MainActivity : Activity() {
     private lateinit var lockStatusView: TextView
     private lateinit var lockButton: Button
     private lateinit var closeStatus: TextView
+    private lateinit var mediaStatus: TextView
     private lateinit var cityInput: EditText
     private lateinit var weatherStatus: TextView
     private lateinit var levelBar: ProgressBar
@@ -217,6 +218,22 @@ class MainActivity : Activity() {
         } catch (_: Exception) {
             toast("No pude abrir Accesibilidad. Búscala en Ajustes.")
         }
+    }
+
+    private fun openNotificationAccess() {
+        val detail = if (Build.VERSION.SDK_INT >= 30) {
+            Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS)
+                .putExtra(Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME, MediaWatch.component(this).flattenToString())
+        } else null
+        for (i in listOfNotNull(detail, Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))) {
+            try {
+                startActivity(i)
+                toast("Activa «Rika: música en cualquier app».")
+                return
+            } catch (_: Exception) {
+            }
+        }
+        toast("No pude abrir el acceso a notificaciones. Búscalo en Ajustes.")
     }
 
     private fun openRikaInfo() {
@@ -591,6 +608,10 @@ class MainActivity : Activity() {
         closeStatus.text = if (canClose) "✔ Activado: di «Mia, cierra YouTube», «Mia, cierra la app» o «Mia, cierra todo»."
             else "Falta activar a Rika en Accesibilidad."
         closeStatus.setTextColor(if (canClose) accent2 else muted)
+        val canWatch = MediaWatch.enabled(this)
+        mediaStatus.text = if (canWatch) "✔ Activado: «Mia, la siguiente», «Mia, continúa», «Mia, pon la última canción»."
+            else "Falta activar el acceso a notificaciones (sin él, «siguiente» y «continúa» van a la última app que sonó)."
+        mediaStatus.setTextColor(if (canWatch) accent2 else muted)
         val canOpen = AppLauncher.canOpenApps(this)
         appsStatus.text = if (canOpen) "✔ Permiso listo: di «Mia, abre YouTube»." else "Falta el permiso «Mostrar sobre otras apps»."
         appsStatus.setTextColor(if (canOpen) accent2 else muted)
@@ -774,7 +795,7 @@ class MainActivity : Activity() {
         apps.addView(section("Abrir apps con la voz"))
         apps.addView(hint("Di «Mia, abre WhatsApp», «Mia, ábreme la cámara»… Android solo deja que Rika abra apps estando en segundo plano si le das el permiso «Mostrar sobre otras apps». En Xiaomi activa también «Mostrar ventanas emergentes en segundo plano» (en Otros permisos)."))
         appsStatus = label("", 14f, muted, bold = true).apply { setPadding(0, dp(6), 0, 0) }
-        apps.addView(hint("Música y videos: «Mia, reproduce Despacito en YouTube», «pon a Bad Bunny en Spotify», «Mia, pausa», «siguiente», «súbele». Si no dices la app, usa la última que pediste."))
+        apps.addView(hint("Música y videos: «Mia, reproduce Despacito en YouTube», «pon a Bad Bunny en Spotify», «Mia, pausa», «la siguiente», «continúa», «pon la última canción», «súbele». Si no dices la app, usa la última que pediste."))
         apps.addView(appsStatus)
         apps.addView(button("Permitir abrir apps") { allowOpeningApps() }, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, dp(52)
@@ -785,6 +806,19 @@ class MainActivity : Activity() {
         lockButton = button("Permitir pantalla completa") { allowFullScreen() }
         apps.addView(lockButton, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(52)).apply { topMargin = dp(10) })
         root.addView(apps)
+
+        // Musica en cualquier app
+        val mw = card()
+        mw.addView(section("🎵 Música en cualquier app"))
+        mw.addView(hint("«Mia, la siguiente» o «Mia, la siguiente en Spotify»: pasa a la siguiente canción o video donde estés escuchando (Spotify, YouTube, YouTube Music…). «Mia, continúa» o «continúa con la canción»: si algo suena, pone la siguiente; si está en pausa, sigue donde iba. «Mia, pon la última canción que estaba escuchando»: vuelve a poner la última que sonó o que le pediste. «Mia, ¿cuál fue la última canción?»: te la dice."))
+        mw.addView(hint("Para saber qué suena en otras apps, Android pide el «Acceso a notificaciones». Rika no lee tus mensajes ni tus notificaciones: solo lo usa para ver y controlar la música. Busca «Rika: música en cualquier app» y actívalo. Si sale «Configuración restringida»: toca «Info de Rika» → ⋮ → «Permitir configuración restringida», y vuelve a activarlo."))
+        mediaStatus = label("", 14f, muted, bold = true).apply { setPadding(0, dp(6), 0, 0) }
+        mw.addView(mediaStatus)
+        val mrow = row().apply { setPadding(0, dp(10), 0, 0) }
+        mrow.addView(button("Activar acceso", filled = true) { openNotificationAccess() }, weighted())
+        mrow.addView(button("Info de Rika") { openRikaInfo() }, weighted())
+        mw.addView(mrow)
+        root.addView(mw)
 
         // Clima
         val wx = card()

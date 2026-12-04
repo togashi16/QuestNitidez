@@ -126,6 +126,11 @@ class Prefs(ctx: Context) {
         get() = str("normal_recognizer", "")
         set(v) = put("normal_recognizer", v)
 
+    /** Las ultimas canciones que sonaron o que pediste (ver [MediaHistory]). */
+    var mediaHistory: String
+        get() = str("media_history", "[]")
+        set(v) = put("media_history", v)
+
     /** Ultima app de musica que pediste por nombre (para "pon Despacito" sin decir donde). */
     var lastPlayer: String
         get() = str("last_player", "")

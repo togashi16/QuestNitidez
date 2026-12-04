@@ -5,6 +5,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.AudioManager
+import android.media.session.MediaController
+import android.media.session.PlaybackState
 import android.net.Uri
 import android.provider.MediaStore
 import android.view.KeyEvent
@@ -156,7 +158,50 @@ class Music(private val ctx: Context, private val prefs: Prefs) {
 
     fun isPlaying(): Boolean = try { am.isMusicActive } catch (_: Exception) { false }
 
-    /** Pausa, play, siguiente o anterior en la app que este sonando. */
+    /** ¿Suena algo? Con [MediaWatch], lo que diga la app; si no, si suena audio multimedia. */
+    fun playingNow(): Boolean {
+        val cs = MediaWatch.controllers(ctx)
+        if (cs.any { MediaWatch.isPlaying(it) }) return true
+        // Con el permiso, las apps dicen si estan en pausa; sin el, se ve si suena audio.
+        return cs.isEmpty() && isPlaying()
+    }
+
+    /** La app a la que van las ordenes: la que suena, o la ultima que sono ([app] si la dijiste). */
+    fun target(app: App? = null): MediaController? {
+        val cs = MediaWatch.controllers(ctx)
+        if (app != null) return cs.firstOrNull { it.packageName == app.pkg }
+        return cs.firstOrNull { MediaWatch.isPlaying(it) }
+            ?: cs.firstOrNull { it.playbackState?.state == PlaybackState.STATE_PAUSED }
+            ?: cs.firstOrNull()
+    }
+
+    /**
+     * Pausa, play, siguiente o anterior directo en la app (con [MediaWatch]); si no hay permiso o
+     * no se encontro la app, con las teclas multimedia (van a la ultima app que sono).
+     * Devuelve false si pediste una app que no esta abierta.
+     */
+    fun control(k: MediaCmd.Key, app: App? = null): Boolean {
+        val c = target(app)
+        if (c == null) {
+            if (app != null && MediaWatch.enabled(ctx)) return false
+            key(k)
+            return true
+        }
+        try {
+            val t = c.transportControls
+            when (k) {
+                MediaCmd.Key.PAUSE -> t.pause()
+                MediaCmd.Key.RESUME -> t.play()
+                MediaCmd.Key.NEXT -> t.skipToNext()
+                MediaCmd.Key.PREVIOUS -> t.skipToPrevious()
+            }
+        } catch (_: Exception) {
+            key(k)
+        }
+        return true
+    }
+
+    /** Pausa, play, siguiente o anterior en la app que este sonando (teclas multimedia). */
     fun key(k: MediaCmd.Key) {
         val code = when (k) {
             MediaCmd.Key.PAUSE -> KeyEvent.KEYCODE_MEDIA_PAUSE

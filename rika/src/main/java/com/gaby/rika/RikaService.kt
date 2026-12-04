@@ -41,6 +41,9 @@ class RikaService : Service(), Ears.Listener {
         private const val CHANNEL = "rika"
         private const val NOTIF_ID = 7
         private const val ATTENTION_MS = 9_000L
+
+        /** Tras una respuesta de Gemini, "otra", "sigue" o "dale" son para la platica, no la musica. */
+        private const val CHAT_FOLLOW_MS = 45_000L
         private const val HOLD_MAX_MS = 6 * 60_000L
         const val IDLE = "Escuchando… di «Mia» y tu pregunta"
 
@@ -66,6 +69,7 @@ class RikaService : Service(), Ears.Listener {
     private var foreground = false
     private var mode = Mode.LISTENING
     private var attentionUntil = 0L
+    private var chatEndedAt = 0L
     private var turn = 0
     private var stopAfterSpeaking = false
     private var closed = false
@@ -218,6 +222,11 @@ class RikaService : Service(), Ears.Listener {
             }
             else -> {
                 MediaCmd.parse(q)?.let {
+                    // "Cuéntame un chiste" → "otra": otro chiste, no otra canción.
+                    if (MediaCmd.ambiguous(q) && SystemClock.elapsedRealtime() - chatEndedAt < CHAT_FOLLOW_MS) {
+                        answer(q)
+                        return
+                    }
                     media(it, q)
                     return
                 }
@@ -334,11 +343,97 @@ class RikaService : Service(), Ears.Listener {
     private fun media(cmd: MediaCmd.Cmd, question: String) {
         attentionUntil = 0
         when (cmd) {
-            is MediaCmd.Cmd.Play -> play(question) { music.prepare(cmd) to cmd.query }
+            is MediaCmd.Cmd.Play -> playSong(cmd, question)
             is MediaCmd.Cmd.Search -> play(question) { music.prepareSearch(cmd) to cmd.query }
-            is MediaCmd.Cmd.Control -> control(cmd.key, question)
+            is MediaCmd.Cmd.Control -> control(cmd.key, question, cmd.app)
+            is MediaCmd.Cmd.Continue -> goOn(cmd.app, question)
+            is MediaCmd.Cmd.Last -> lastSong(cmd, question)
             is MediaCmd.Cmd.Volume -> if (cmd.voice) voiceVolume(cmd.level, question) else mediaVolume(cmd.level, question)
         }
+    }
+
+    /** Pone la canción y la anota (para "pon la última canción que te pedí"). */
+    private fun playSong(cmd: MediaCmd.Cmd.Play, question: String) = play(question) {
+        val plan = music.prepare(cmd)
+        if (cmd.query.isNotBlank()) {
+            MediaWatch.record(this, MediaHistory.asked(plan.title ?: cmd.query, plan.app.pkg, System.currentTimeMillis()))
+        }
+        plan to cmd.query
+    }
+
+    /**
+     * "Continúa", "continúa con la canción", "sigue": si algo suena, pasa a la siguiente; si está
+     * en pausa, sigue donde iba. En la app que esté sonando (o la que dijiste).
+     */
+    private fun goOn(app: MediaCmd.App?, question: String) {
+        val here = if (app == null) LockPlayerActivity.playingHere() else null
+        val playing = when {
+            here != null -> here
+            app != null -> music.target(app)?.let { MediaWatch.isPlaying(it) } ?: false
+            else -> music.playingNow()
+        }
+        control(if (playing) MediaCmd.Key.NEXT else MediaCmd.Key.RESUME, question, app)
+    }
+
+    /**
+     * "Reproduce la última canción que estaba escuchando": la más reciente que sonó en cualquier
+     * app o que le pediste a Rika (si esa suena ahorita, la de antes). "¿Cuál fue la última
+     * canción?": solo la dice.
+     */
+    private fun lastSong(cmd: MediaCmd.Cmd.Last, question: String) {
+        val cs = MediaWatch.controllers(this)
+        val now = cs.firstOrNull { MediaWatch.isPlaying(it) }?.let { MediaWatch.trackOf(it) }
+        val all = MediaWatch.history(this)
+        val list = if (cmd.app != null) all.filter { it.pkg == cmd.app.pkg } else all
+        val t = MediaHistory.last(list, now)
+        if (t == null) {
+            RikaState.add("Tú: $question")
+            say(
+                when {
+                    now != null && (cmd.app == null || now.pkg == cmd.app.pkg) ->
+                        "[happy] La que suena ahorita es ${now.spoken}, y antes de esa no tengo otra anotada."
+                    !MediaWatch.enabled(this) && list.isEmpty() ->
+                        "[thinking] Todavía no sé qué estabas escuchando. Para ver qué suena en Spotify, YouTube " +
+                            "o cualquier app, dame el acceso a notificaciones en la app de Rika, en «Música en cualquier app»."
+                    cmd.app != null -> "[thinking] No tengo anotada ninguna canción de ${cmd.app.label} todavía."
+                    else -> "[thinking] Todavía no tengo ninguna canción anotada. Pídeme una y ya la recuerdo."
+                }
+            )
+            return
+        }
+        val known = MediaCmd.App.values().firstOrNull { it.pkg == t.pkg }
+        if (!cmd.play) {
+            RikaState.add("Tú: $question")
+            val where = known?.label ?: launcher.labelOf(t.pkg)
+            say("[happy] La última fue ${t.spoken}, en $where. Si quieres, dime «pon la última canción» y te la pongo.")
+            return
+        }
+        // Sigue en pausa en su app: se continúa ahí mismo, sin buscarla otra vez.
+        val paused = cs.firstOrNull { c ->
+            c.packageName == t.pkg && !MediaWatch.isPlaying(c) &&
+                MediaWatch.trackOf(c)?.let { MediaHistory.alike(it, t) } == true
+        }
+        if (paused != null && LockPlayerActivity.playingHere() == null) {
+            val ok = try {
+                paused.transportControls.play()
+                true
+            } catch (_: Exception) {
+                false
+            }
+            if (ok) {
+                ++turn
+                voice.stop()
+                Chime.play(rising = true)
+                ears.holdMute(15_000)
+                RikaState.add("Tú: $question")
+                RikaState.add("Rika: ▶ Sigue ${t.spoken}")
+                backToListening()
+                return
+            }
+        }
+        val q = MediaHistory.searchQuery(t)
+        RikaState.add("🎵 La última que sonó: ${t.spoken}")
+        playSong(MediaCmd.Cmd.Play(q, known ?: cmd.app), question)
     }
 
     /** "Mia, reproduce Despacito en YouTube": avisa, y al terminar de hablar abre la app. */
@@ -446,13 +541,26 @@ class RikaService : Service(), Ears.Listener {
         }
     }
 
-    /** Pausa, continuar, siguiente, anterior: sin hablar, para no interrumpir la musica. */
-    private fun control(key: MediaCmd.Key, question: String) {
+    /**
+     * Pausa, continuar, siguiente, anterior: sin hablar, para no interrumpir la musica. Va a la app
+     * que esta sonando (o a [app] si la dijiste: "la siguiente en Spotify").
+     */
+    private fun control(key: MediaCmd.Key, question: String, app: MediaCmd.App? = null) {
+        // Si el video suena en la pantalla de bloqueo, se controla ahi.
+        val done = (app == null && LockPlayerActivity.handle(key)) || music.control(key, app)
+        if (!done && app != null) {
+            // La app que dijiste no esta abierta: se abre y se le da play.
+            if (key == MediaCmd.Key.PAUSE) {
+                RikaState.add("Tú: $question")
+                say("[happy] ${app.label} no está sonando.")
+            } else {
+                play(question) { music.prepare(MediaCmd.Cmd.Play("", app)) to "" }
+            }
+            return
+        }
         ++turn
         voice.stop()
         Chime.play(rising = key != MediaCmd.Key.PAUSE)
-        // Si el video suena en la pantalla de bloqueo, se controla ahi.
-        if (!LockPlayerActivity.handle(key)) music.key(key)
         if (key != MediaCmd.Key.PAUSE) ears.holdMute(15_000)
         RikaState.add("Tú: $question")
         RikaState.add(
@@ -551,7 +659,7 @@ class RikaService : Service(), Ears.Listener {
                 (if (askWeather) wx?.short else null) ?: DeviceInfo.localAnswer(this, question)
                     ?: "[surprised] ¡Uy! Algo falló al pensar. Inténtalo otra vez."
             }
-            main.post { if (id == turn && !closed) say(reply) }
+            main.post { if (id == turn && !closed) say(reply) { chatEndedAt = SystemClock.elapsedRealtime() } }
         }
     }
 
