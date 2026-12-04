@@ -45,14 +45,34 @@ class Ears(private val ctx: Context, private val prefs: Prefs, private val liste
     private var starved = 0        // escuchas en que el reconocedor no leyo nuestro audio
     private var deaf = 0           // hablaste fuerte y no entendio nada
     private var boostErrors = 0
+    private var stuck = 0          // el reconocedor no termino solo y hubo que usar lo que iba oyendo
+    private var lastPartial = ""
+    private var eofAt = 0L         // cuando se cerro el audio amplificado de esta escucha
     private var routedBt = false
 
     private val micEvents = object : Mic.Events {
+        override fun onSpeechStart() { main.post { main.removeCallbacks(endOfAudio) } }
         override fun onSpeechEnd() { main.post { endpointLater() } }
     }
 
     /** Por si el reconocedor no corta solo cuando terminas de hablar (con el micro amplificado). */
     private val endpoint = Runnable { if (active && source != null) try { sr?.stopListening() } catch (_: Exception) {} }
+
+    /** Terminaste de hablar: se cierra el audio amplificado para que el reconocedor de su resultado. */
+    private val endOfAudio = Runnable {
+        if (active && source != null) {
+            if (eofAt < sessionStart) eofAt = SystemClock.elapsedRealtime()
+            mic?.finishInput()
+            main.removeCallbacks(endpoint)
+            main.postDelayed(endpoint, 1200)
+        }
+    }
+
+    /**
+     * Red de seguridad: si el reconocedor muestra lo que oye pero nunca da el resultado final,
+     * se usa lo ultimo que mostro. Asi Rika nunca se queda callada.
+     */
+    private val fromPartial = Runnable { finishFromPartial() }
 
     private val restartRunnable = Runnable { startSession() }
     private val watchdog = Runnable {
@@ -106,6 +126,9 @@ class Ears(private val ctx: Context, private val prefs: Prefs, private val liste
         main.removeCallbacks(watchdog)
         main.removeCallbacks(musicWatch)
         main.removeCallbacks(endpoint)
+        main.removeCallbacks(endOfAudio)
+        main.removeCallbacks(fromPartial)
+        lastPartial = ""
         try { sr?.cancel() } catch (_: Exception) {}
         endSource(Outcome.CANCELLED)
         mic?.stop()
@@ -117,7 +140,7 @@ class Ears(private val ctx: Context, private val prefs: Prefs, private val liste
     fun reload() {
         onDeviceFailed = false
         boostOff = false
-        starved = 0; deaf = 0; boostErrors = 0
+        starved = 0; deaf = 0; boostErrors = 0; stuck = 0
         val was = active
         pause()
         destroyRecognizer()
@@ -145,6 +168,8 @@ class Ears(private val ctx: Context, private val prefs: Prefs, private val liste
         main.removeCallbacks(restartRunnable)
         main.removeCallbacks(watchdog)
         try {
+            main.removeCallbacks(fromPartial)
+            lastPartial = ""
             val audio = openSource() // antes de tomar el reconocedor: si falla, lo recrea
             val r = sr ?: create().also { sr = it }
             syncMute()
@@ -199,12 +224,14 @@ class Ears(private val ctx: Context, private val prefs: Prefs, private val liste
     /** Termina la escucha amplificada y revisa si el reconocedor de verdad la esta usando. */
     private fun endSource(outcome: Outcome) {
         main.removeCallbacks(endpoint)
+        main.removeCallbacks(endOfAudio)
         val pfd = source ?: return
         source = null
         val stats = mic?.endSession()
         try { pfd.close() } catch (_: Exception) {}
         if (stats == null || outcome == Outcome.CANCELLED) return
-        val lasted = SystemClock.elapsedRealtime() - sessionStart
+        // Tiempo que el tubo estuvo abierto (hasta que se cerro al terminar de hablar).
+        val lasted = (if (eofAt >= sessionStart) eofAt else SystemClock.elapsedRealtime()) - sessionStart
         // Si el reconocedor lee el tubo se lleva ~32 KB por segundo; si no, se queda en el bufer (64 KB).
         if (lasted >= 3500 && stats.bytes < 80_000) starved++ else if (stats.bytes >= 100_000) starved = 0
         // Con musica sonando es normal que no entienda nada: eso no cuenta.
@@ -230,8 +257,23 @@ class Ears(private val ctx: Context, private val prefs: Prefs, private val liste
 
     private fun endpointLater() {
         if (!active || source == null) return
-        main.removeCallbacks(endpoint)
-        main.postDelayed(endpoint, 1500)
+        main.removeCallbacks(endOfAudio)
+        main.postDelayed(endOfAudio, 700)
+    }
+
+    private fun finishFromPartial() {
+        val text = lastPartial.trim()
+        lastPartial = ""
+        if (!active || text.isEmpty()) return
+        main.removeCallbacks(watchdog)
+        val boosted = source != null
+        try { sr?.cancel() } catch (_: Exception) {}
+        endSource(Outcome.HEARD)
+        if (boosted && ++stuck >= 2) {
+            disableBoost("Con el micrófono amplificado tu celular no terminaba de entender; volví al micrófono normal.")
+        }
+        listener.onHeard(listOf(text))
+        if (active) restart(60)
     }
 
     private fun intent(audio: ParcelFileDescriptor? = null) = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
@@ -291,12 +333,24 @@ class Ears(private val ctx: Context, private val prefs: Prefs, private val liste
             if (source == null) RikaState.setLevel(((rmsdB + 2f) / 12f).coerceIn(0f, 1f))
         }
         override fun onBufferReceived(buffer: ByteArray?) {}
-        override fun onEndOfSpeech() { main.removeCallbacks(endpoint) }
+        override fun onEndOfSpeech() {
+            // Con el micro amplificado algunos reconocedores esperan a que se acabe el audio.
+            if (source != null) {
+                main.removeCallbacks(endOfAudio)
+                main.post(endOfAudio)
+            }
+        }
         override fun onEvent(eventType: Int, params: Bundle?) {}
 
         override fun onPartialResults(partialResults: Bundle?) {
-            val t = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
-            if (!t.isNullOrBlank()) listener.onPartial(t)
+            val t = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim()
+            if (t.isNullOrBlank()) return
+            listener.onPartial(t)
+            if (t != lastPartial) {
+                lastPartial = t
+                main.removeCallbacks(fromPartial)
+                main.postDelayed(fromPartial, if (source != null) PARTIAL_WAIT_BOOST_MS else PARTIAL_WAIT_MS)
+            }
         }
 
         override fun onResults(results: Bundle?) {
@@ -304,8 +358,11 @@ class Ears(private val ctx: Context, private val prefs: Prefs, private val liste
             if (!active) return
             quickFails = 0
             clientErrors = 0
+            main.removeCallbacks(fromPartial)
+            lastPartial = ""
             val list = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                 ?.filter { it.isNotBlank() }.orEmpty()
+            if (source != null && list.isNotEmpty()) stuck = 0
             endSource(if (list.isEmpty()) Outcome.SILENCE else Outcome.HEARD)
             if (list.isNotEmpty()) listener.onHeard(list)
             if (active) restart(60)
@@ -314,6 +371,12 @@ class Ears(private val ctx: Context, private val prefs: Prefs, private val liste
         override fun onError(error: Int) {
             main.removeCallbacks(watchdog)
             if (!active) return
+            // Si ya iba oyendo algo, mejor usar eso que perderlo.
+            if (lastPartial.isNotBlank() && error != SpeechRecognizer.ERROR_RECOGNIZER_BUSY) {
+                main.removeCallbacks(fromPartial)
+                finishFromPartial()
+                return
+            }
             val lasted = SystemClock.elapsedRealtime() - sessionStart
             endSource(
                 when (error) {
@@ -367,6 +430,9 @@ class Ears(private val ctx: Context, private val prefs: Prefs, private val liste
     }
 
     companion object {
+        private const val PARTIAL_WAIT_MS = 4_000L       // micro normal: el reconocedor casi siempre termina antes
+        private const val PARTIAL_WAIT_BOOST_MS = 2_200L // micro amplificado
+
         /** Devuelve el volumen multimedia si Rika lo dejo silenciado (p. ej. si Android la cerro de golpe). */
         fun restoreVolume(ctx: Context, prefs: Prefs) {
             if (!prefs.mutedByRika) return

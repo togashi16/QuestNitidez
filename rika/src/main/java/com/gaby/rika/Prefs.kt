@@ -7,6 +7,14 @@ import java.util.Locale
 class Prefs(ctx: Context) {
     private val sp = ctx.applicationContext.getSharedPreferences("rika", Context.MODE_PRIVATE)
 
+    init {
+        // 1.5: el micro amplificado dejo a Rika sin contestar en algunos celulares; vuelve a ×1
+        // (normal) una sola vez. Se puede subir otra vez en la app.
+        if (!sp.getBoolean("mig_mic_15", false)) {
+            sp.edit().putInt("mic_gain", 10).putBoolean("mig_mic_15", true).apply()
+        }
+    }
+
     var geminiKey: String
         get() = str("gemini_key", "")
         set(v) = put("gemini_key", v.trim())
@@ -76,7 +84,7 @@ class Prefs(ctx: Context) {
 
     /** Sensibilidad del micro en decimos: 10 = ×1 (normal) ... 60 = ×6. */
     var micGain: Int
-        get() = sp.getInt("mic_gain", 20).coerceIn(10, MAX_GAIN)
+        get() = sp.getInt("mic_gain", 10).coerceIn(10, MAX_GAIN)
         set(v) = sp.edit().putInt("mic_gain", v.coerceIn(10, MAX_GAIN)).apply()
 
     /** Ultima app de musica que pediste por nombre (para "pon Despacito" sin decir donde). */

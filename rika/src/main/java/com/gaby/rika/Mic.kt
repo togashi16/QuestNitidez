@@ -27,7 +27,8 @@ import kotlin.math.tanh
 class Mic(private val ctx: Context, prefs: Prefs, private val events: Events) {
 
     interface Events {
-        /** Dejaste de hablar (lo llama el hilo del micro). */
+        /** Empezaste a hablar / dejaste de hablar (lo llama el hilo del micro). */
+        fun onSpeechStart()
         fun onSpeechEnd()
     }
 
@@ -115,6 +116,12 @@ class Mic(private val ctx: Context, prefs: Prefs, private val events: Events) {
         return read
     }
 
+    /**
+     * Cierra el tubo (fin del audio) sin terminar la escucha: asi el reconocedor sabe que ya
+     * acabaste y da su resultado. Lo que digas despues se guarda para la siguiente escucha.
+     */
+    fun finishInput() = synchronized(lock) { closeWrite() }
+
     /** Termina la escucha actual y dice cuanto audio se llevo el reconocedor. */
     fun endSession(): Stats = synchronized(lock) {
         val s = Stats(bytes, speechMs)
@@ -165,6 +172,7 @@ class Mic(private val ctx: Context, prefs: Prefs, private val events: Events) {
                 lastLevelAt = now
                 RikaState.setLevel(levelOf(rms))
             }
+            if (ev == Vad.Event.START) events.onSpeechStart()
             if (ev == Vad.Event.END) events.onSpeechEnd()
         }
     }

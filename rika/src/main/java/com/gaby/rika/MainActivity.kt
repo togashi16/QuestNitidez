@@ -472,7 +472,7 @@ class MainActivity : Activity() {
         sound.addView(gainLabel)
         gainBar = seek(Prefs.MAX_GAIN - 10, { prefs.micGain = it + 10; showSound() }, onDone = { reloadEars() })
         sound.addView(gainBar)
-        sound.addView(hint("Sube la sensibilidad para que te oiga desde lejos; si entiende mal o se activa con el ruido, bájala. Mira la barrita 🎤 de arriba: al hablarle debe moverse bastante. Si tu celular no acepta el micrófono amplificado, Rika te avisa y usa el normal."))
+        sound.addView(hint("×1 es el micrófono normal. Súbela para que te oiga desde lejos (Android 13+); si entiende mal, tarda en contestar o se activa con el ruido, bájala. Mira la barrita 🎤 de arriba: al hablarle debe moverse bastante. Si tu celular no acepta el micrófono amplificado, Rika te avisa y vuelve sola al normal."))
         root.addView(sound)
 
         // Llaves
