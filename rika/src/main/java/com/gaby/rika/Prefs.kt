@@ -121,6 +121,11 @@ class Prefs(ctx: Context) {
         get() = str("pipe_recognizer", "")
         set(v) = put("pipe_recognizer", v)
 
+    /** Reconocedor para el micro normal que ya te entendio ("" = el del celular). */
+    var normalRecognizer: String
+        get() = str("normal_recognizer", "")
+        set(v) = put("normal_recognizer", v)
+
     /** Ultima app de musica que pediste por nombre (para "pon Despacito" sin decir donde). */
     var lastPlayer: String
         get() = str("last_player", "")

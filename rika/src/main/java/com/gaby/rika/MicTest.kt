@@ -1,0 +1,139 @@
+package com.gaby.rika
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.speech.RecognitionListener
+import android.speech.SpeechRecognizer
+
+/**
+ * «Probar el micrófono normal»: le pide que digas una frase a cada reconocedor de voz del
+ * celular (con el micrófono normal) y se queda con el primero que te entienda. Asi se sabe cual
+ * sirve en este celular y, si ninguno, por que (el error de cada uno). Hilo principal.
+ */
+class MicTest(private val ctx: Context, private val prefs: Prefs, private val ui: Ui) {
+
+    interface Ui {
+        fun step(index: Int, total: Int, name: String)
+        fun status(text: String)
+        fun level(v: Float)
+        fun finished(ok: Boolean, message: String)
+    }
+
+    private class Candidate(val key: String, val name: String, val offline: Boolean)
+
+    private val main = Handler(Looper.getMainLooper())
+    private var cancelled = false
+    private var current: SpeechRecognizer? = null
+    private val notes = ArrayList<String>()
+
+    fun start() {
+        val names = Ears.recognitionServices(ctx).toMap()
+        val list = ArrayList<Candidate>()
+        for (key in Ears.normalCandidates(ctx, prefs)) {
+            val name = if (key.isEmpty()) "el del celular" else names[key] ?: key.substringBefore('/')
+            // Si pediste reconocer sin internet, primero asi (como lo usa Rika) y luego sin eso.
+            if (key.isEmpty() && prefs.offlineAsr) list += Candidate(key, "$name, sin internet", offline = true)
+            list += Candidate(key, name, offline = false)
+        }
+        next(list, 0)
+    }
+
+    fun cancel() {
+        cancelled = true
+        main.removeCallbacksAndMessages(null)
+        cleanup()
+    }
+
+    private fun next(list: List<Candidate>, i: Int) {
+        if (cancelled) return
+        if (i >= list.size) {
+            ui.finished(false, "Ningún reconocedor de voz de tu celular me entendió con el micrófono normal:\n" +
+                notes.joinToString("\n") + "\n\nRevisa que la app de Google esté actualizada y que tenga permiso de micrófono. " +
+                "Mientras, puedes usar «Solo mi voz» (con el micrófono de Rika).")
+            return
+        }
+        val c = list[i]
+        ui.step(i, list.size, c.name)
+        tryOne(c) { heard, error ->
+            if (cancelled) return@tryOne
+            if (heard != null) {
+                prefs.normalRecognizer = c.key
+                // Sin internet no funciono (se prueba primero): se apaga para que no deje sordo al normal.
+                val off = if (!c.offline && prefs.offlineAsr) {
+                    prefs.offlineAsr = false
+                    " Apagué «Reconocer la voz sin internet» porque así no te entendía."
+                } else ""
+                ui.finished(true, "✔ Con ${c.name} te entendí «$heard». Desde ahora Rika usa ese para el micrófono normal.$off" +
+                    if (notes.isEmpty()) "" else "\n\nLos que no sirvieron:\n" + notes.joinToString("\n"))
+            } else {
+                notes += "✖ ${c.name}: $error"
+                ui.status("✖ ${c.name}: $error")
+                main.postDelayed({ next(list, i + 1) }, 1_200)
+            }
+        }
+    }
+
+    /** [done] con lo que entendio, o null y por que no. */
+    @SuppressLint("SwitchIntDef")
+    private fun tryOne(c: Candidate, done: (String?, String) -> Unit) {
+        cleanup()
+        var finished = false
+        fun finish(heard: String?, why: String) {
+            if (finished) return
+            finished = true
+            main.removeCallbacksAndMessages(TOKEN)
+            cleanup()
+            ui.level(0f)
+            done(heard, why)
+        }
+        val r = try {
+            if (c.key.isEmpty()) Ears.newRecognizer(ctx, prefs, onDeviceFailed = !c.offline) else Ears.createRecognizer(ctx, c.key)
+        } catch (e: Exception) {
+            finish(null, "no se pudo abrir (${e.javaClass.simpleName})")
+            return
+        }
+        current = r
+        r.setRecognitionListener(object : RecognitionListener {
+            override fun onReadyForSpeech(params: Bundle?) { ui.status("🎤 Te escucho: di «Mia, ¿qué hora es?»") }
+            override fun onBeginningOfSpeech() {}
+            override fun onRmsChanged(rmsdB: Float) { ui.level(((rmsdB + 2f) / 12f).coerceIn(0f, 1f)) }
+            override fun onBufferReceived(buffer: ByteArray?) {}
+            override fun onEndOfSpeech() { ui.status("Pensando…") }
+            override fun onEvent(eventType: Int, params: Bundle?) {}
+            override fun onPartialResults(partialResults: Bundle?) {
+                partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
+                    ?.takeIf { it.isNotBlank() }?.let { ui.status("Oigo: «$it»") }
+            }
+
+            override fun onResults(results: Bundle?) {
+                val t = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull { it.isNotBlank() }?.trim()
+                if (t != null) finish(t, "") else finish(null, "no entendió nada")
+            }
+
+            override fun onError(error: Int) = finish(null, Ears.errorName(error))
+        })
+        try {
+            r.startListening(Ears.recognizerIntent(ctx, prefs, null, preferOffline = c.offline))
+        } catch (e: Exception) {
+            finish(null, "no arrancó (${e.javaClass.simpleName})")
+            return
+        }
+        main.postAtTime({ finish(null, "no contestó") }, TOKEN, android.os.SystemClock.uptimeMillis() + TIMEOUT_MS)
+    }
+
+    private fun cleanup() {
+        current?.let {
+            try { it.cancel() } catch (_: Exception) {}
+            try { it.destroy() } catch (_: Exception) {}
+        }
+        current = null
+    }
+
+    companion object {
+        private val TOKEN = Any()
+        private const val TIMEOUT_MS = 12_000L
+    }
+}

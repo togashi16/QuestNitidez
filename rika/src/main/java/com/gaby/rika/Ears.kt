@@ -1,5 +1,6 @@
 package com.gaby.rika
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.content.ComponentName
 import android.content.Context
@@ -74,6 +75,10 @@ class Ears(private val ctx: Context, private val prefs: Prefs, private val liste
     private var askedFinal = false  // ya se le pidio al reconocedor su resultado (dejaste de hablar)
     private var normalErrors = 0    // errores seguidos del reconocedor normal (para avisar)
     private var micStoppedAt = 0L   // el micro de Rika se acaba de soltar
+    private var heardBegin = false  // el reconocedor dijo que empezaste a hablar
+    private var normalKeys: List<String> = emptyList() // reconocedores para el modo normal (ver [normalCandidates])
+    private var normalIdx = 0
+    private var hardErrors = 0      // fallas seguidas que no son silencio: se prueba otro reconocedor
 
     // ---- Micro de Rika
     private var own = false
@@ -141,7 +146,7 @@ class Ears(private val ctx: Context, private val prefs: Prefs, private val liste
                 } else if (spoke && quiet >= QUIET_MS && stable >= QUIET_MS) {
                     askFinal()
                 }
-            } else if (spoke && quiet >= QUIET_MS) {
+            } else if (spoke && heardBegin && quiet >= QUIET_MS) {
                 askFinal()
             }
             if (spoke || lastPartial.isNotBlank()) main.postDelayed(this, 100)
@@ -154,9 +159,14 @@ class Ears(private val ctx: Context, private val prefs: Prefs, private val liste
         askedFinal = true
         val started = sessionStart
         try { sr?.stopListening() } catch (_: Exception) {}
-        // Si aun asi no contesta, se usa lo que llevaba oido.
+        // Si aun asi no contesta, se usa lo que llevaba oido (o se vuelve a escuchar: nunca se queda trabada).
         main.postDelayed({
-            if (active && !own && sessionStart == started && lastPartial.isNotBlank()) finishFromPartial()
+            if (!active || own || sessionStart != started) return@postDelayed
+            if (lastPartial.isNotBlank()) finishFromPartial() else {
+                main.removeCallbacks(watchdog)
+                try { sr?.cancel() } catch (_: Exception) {}
+                restart(60)
+            }
         }, FINAL_GRACE_MS)
     }
 
@@ -268,6 +278,7 @@ class Ears(private val ctx: Context, private val prefs: Prefs, private val liste
         deaf = 0; errors = 0; starved = 0
         quickFails = 0; clientErrors = 0; normalErrors = 0
         cloudFails = 0
+        normalKeys = emptyList(); normalIdx = 0; hardErrors = 0
         val was = active
         pause()
         destroyRecognizer()
@@ -306,7 +317,7 @@ class Ears(private val ctx: Context, private val prefs: Prefs, private val liste
             own && lockOn() && cloud() -> "🔒 Solo tu voz (exigencia ${strictName(prefs.voiceStrict)}) · Gemini la pasa a texto"
             own && lockOn() -> "🔒 Solo tu voz (exigencia ${strictName(prefs.voiceStrict)})"
             own -> "🎙 Micrófono de Rika ×" + String.format(Locale("es"), "%.1f", prefs.micGain / 10f)
-            else -> "🎙 Micrófono normal"
+            else -> "🎙 Micrófono normal" + normalKey().let { if (it.isEmpty()) "" else " · " + serviceName(ctx, it) }
         }
         RikaState.setEars(if (extra.isBlank() || base.isBlank()) base else "$base · $extra")
     }
@@ -323,14 +334,16 @@ class Ears(private val ctx: Context, private val prefs: Prefs, private val liste
             endOfSpeechAt = 0
             spokeMs = 0
             askedFinal = false
+            heardBegin = false
             val r = recognizer(ownMode = false)
             syncMute()
             sessionStart = SystemClock.elapsedRealtime()
             loudAt = sessionStart
-            r.startListening(recognizerIntent(ctx, prefs, null))
+            r.startListening(recognizerIntent(ctx, prefs, null, preferOffline = prefs.offlineAsr && !onDeviceFailed))
             main.postDelayed(watchdog, 30_000)
         } catch (e: Exception) {
             recreate()
+            hardError("no arrancó: ${e.javaClass.simpleName}")
             restart(1500)
         }
     }
@@ -343,7 +356,7 @@ class Ears(private val ctx: Context, private val prefs: Prefs, private val liste
     private fun recognizer(ownMode: Boolean): SpeechRecognizer {
         sr?.let { if (srOwn == ownMode) return it }
         destroyRecognizer()
-        val r = if (ownMode) pipeRecognizer(ctx, prefs) else newRecognizer(ctx, prefs, onDeviceFailed)
+        val r = if (ownMode) pipeRecognizer(ctx, prefs) else normalRecognizer()
         r.setRecognitionListener(if (ownMode) ownCallbacks else callbacks)
         srOwn = ownMode
         sr = r
@@ -351,6 +364,47 @@ class Ears(private val ctx: Context, private val prefs: Prefs, private val liste
     }
 
     private fun recreate() = destroyRecognizer()
+
+    // ---- Que reconocedor usa el modo normal
+
+    private fun normalKey(): String {
+        if (normalKeys.isEmpty()) normalKeys = normalCandidates(ctx, prefs)
+        return normalKeys.getOrElse(normalIdx) { "" }
+    }
+
+    /** "" es el del celular (o el de sin internet, si lo pediste); si no, uno instalado (p. ej. el de Google). */
+    private fun normalRecognizer(): SpeechRecognizer {
+        val key = normalKey()
+        if (key.isNotEmpty()) try { return createRecognizer(ctx, key) } catch (_: Exception) {}
+        return newRecognizer(ctx, prefs, onDeviceFailed)
+    }
+
+    /**
+     * Una falla que no es silencio (el reconocedor no arranca, no tiene español, se desconecta,
+     * no deja usar el micro...). Varias seguidas: se cambia al siguiente reconocedor del celular.
+     */
+    private fun hardError(why: String) {
+        if (++hardErrors < HARD_ERRORS) return
+        hardErrors = 0
+        if (normalKey().isEmpty() && prefs.offlineAsr && !onDeviceFailed) {
+            onDeviceFailed = true // primero, sin el reconocimiento sin internet
+            listener.onEarsProblem("El reconocimiento sin internet no funcionó ($why); uso el normal.", fatal = false)
+            return
+        }
+        if (normalKeys.size <= 1) return
+        normalIdx = (normalIdx + 1) % normalKeys.size
+        recreate()
+        val name = normalKey().let { if (it.isEmpty()) "el del celular" else serviceName(ctx, it) }
+        listener.onEarsProblem("El reconocedor de voz no me dejaba escucharte ($why); ahora uso $name.", fatal = false)
+        showInfo()
+    }
+
+    /** Este reconocedor si te entiende: se recuerda para la proxima vez. */
+    private fun normalWorks() {
+        hardErrors = 0
+        val key = normalKey()
+        if (key != prefs.normalRecognizer) prefs.normalRecognizer = key
+    }
 
     private fun destroyRecognizer() {
         try { sr?.destroy() } catch (_: Exception) {}
@@ -372,6 +426,7 @@ class Ears(private val ctx: Context, private val prefs: Prefs, private val liste
     private val callbacks = object : RecognitionListener {
         override fun onReadyForSpeech(params: Bundle?) {}
         override fun onBeginningOfSpeech() {
+            heardBegin = true
             // Mientras hablas, el vigilante espera un poco mas.
             main.removeCallbacks(watchdog)
             main.postDelayed(watchdog, 45_000)
@@ -406,6 +461,7 @@ class Ears(private val ctx: Context, private val prefs: Prefs, private val liste
         override fun onPartialResults(partialResults: Bundle?) {
             val t = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim()
             if (t.isNullOrBlank() || !active) return
+            hardErrors = 0
             listener.onPartial(t)
             if (t != lastPartial) {
                 lastPartial = t
@@ -426,7 +482,10 @@ class Ears(private val ctx: Context, private val prefs: Prefs, private val liste
                 ?.map { it.trim() }?.filter { it.isNotBlank() }.orEmpty()
             val heard = list.ifEmpty { listOfNotNull(lastPartial.trim().ifBlank { null }) }
             lastPartial = ""
-            if (heard.isNotEmpty()) listener.onHeard(heard)
+            if (heard.isNotEmpty()) {
+                normalWorks()
+                listener.onHeard(heard)
+            }
             if (active) restart(60)
         }
 
@@ -443,6 +502,7 @@ class Ears(private val ctx: Context, private val prefs: Prefs, private val liste
             if (error != SpeechRecognizer.ERROR_CLIENT) clientErrors = 0
             if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
                 normalErrors = 0
+                hardErrors = 0 // escucho (aunque fuera silencio): no son fallas seguidas
             } else if (++normalErrors == 6) {
                 // Que se vea en la conversacion por que no te oye (y sigue reintentando solo).
                 listener.onEarsProblem("El reconocedor de voz del celular no me deja escuchar (${errorName(error)}). Sigo intentando.", fatal = false)
@@ -454,14 +514,22 @@ class Ears(private val ctx: Context, private val prefs: Prefs, private val liste
                     restart(if (quickFails > 3) minOf(10_000L, 500L * quickFails) else 60)
                 }
                 SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> {
+                    hardError(errorName(error))
                     recreate(); restart(600)
                 }
                 SpeechRecognizer.ERROR_CLIENT -> {
+                    hardError(errorName(error))
                     clientErrors++
                     if (clientErrors >= 3) { recreate(); clientErrors = 0 }
                     restart(300)
                 }
-                SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> noPermission()
+                SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> if (hasMicPermission()) {
+                    // Rika si tiene permiso: es el reconocedor el que no deja (algunos Samsung). Se prueba otro.
+                    hardError(errorName(error))
+                    recreate(); restart(1000)
+                } else {
+                    noPermission()
+                }
                 SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT, SpeechRecognizer.ERROR_SERVER -> {
                     quickFails++
                     restart(minOf(30_000L, 2000L * quickFails))
@@ -473,15 +541,21 @@ class Ears(private val ctx: Context, private val prefs: Prefs, private val liste
                 }
                 SpeechRecognizer.ERROR_TOO_MANY_REQUESTS -> restart(10_000)
                 SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED, SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE -> {
-                    languageFailed()
+                    if (prefs.offlineAsr && !onDeviceFailed) languageFailed() else {
+                        hardError(errorName(error))
+                        recreate()
+                    }
                     restart(500)
                 }
                 else -> {
+                    hardError(errorName(error))
                     recreate(); restart(1000)
                 }
             }
         }
     }
+
+    private fun hasMicPermission() = ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
 
     private fun noPermission() {
         pause()
@@ -539,7 +613,7 @@ class Ears(private val ctx: Context, private val prefs: Prefs, private val liste
         try {
             val r = recognizer(ownMode = true)
             syncMute()
-            r.startListening(recognizerIntent(ctx, prefs, pfd))
+            r.startListening(recognizerIntent(ctx, prefs, pfd, preferOffline = prefs.offlineAsr && !onDeviceFailed))
         } catch (e: Exception) {
             closeOwn()
             recreate()
@@ -852,8 +926,9 @@ class Ears(private val ctx: Context, private val prefs: Prefs, private val liste
         private const val FINAL_WAIT_MS = 250L     // tras el fin de voz, lo que se espera el resultado final
         private const val OTHER_WAIT_MS = 3_500L   // frases que no son para Rika: sin prisa
         private const val SPOKE_MS = 300L          // tanto volumen de voz = hablaste
-        private const val FINAL_GRACE_MS = 1_200L  // tras pedir el resultado, lo que se le espera
+        private const val FINAL_GRACE_MS = 2_000L  // tras pedir el resultado, lo que se le espera
         private const val MIC_RELEASE_MS = 400L
+        private const val HARD_ERRORS = 4         // fallas seguidas para cambiar de reconocedor
         private const val OWN_FINAL_FOR_RIKA_MS = 500L
         private const val OWN_FINAL_MS = 1_500L
 
@@ -866,6 +941,9 @@ class Ears(private val ctx: Context, private val prefs: Prefs, private val liste
             SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "el reconocedor está ocupado"
             SpeechRecognizer.ERROR_TOO_MANY_REQUESTS -> "demasiadas peticiones"
             SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED, SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE -> "no tiene español"
+            SpeechRecognizer.ERROR_NO_MATCH -> "no entendió nada"
+            SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "no oyó voz"
+            11 -> "se desconectó"
             else -> "error $error"
         }
         private const val CLOUD_MIN_MS = 250          // menos que esto no es una palabra
@@ -940,6 +1018,21 @@ class Ears(private val ctx: Context, private val prefs: Prefs, private val liste
             return list.distinctBy { it.first }.sortedBy { rank(it.first) }
         }
 
+        /**
+         * Reconocedores para el micro normal, en orden: el que ya funciono, el del celular y los
+         * demas instalados (los de Google primero). Si uno falla varias veces se usa el siguiente.
+         */
+        fun normalCandidates(ctx: Context, prefs: Prefs): List<String> =
+            orderNormal(prefs.normalRecognizer, recognitionServices(ctx).map { it.first })
+
+        fun orderNormal(saved: String, services: List<String>): List<String> =
+            (listOfNotNull(saved.takeIf { it.isNotEmpty() && it in services }) + "" + services).distinct()
+
+        /** Nombre de un reconocedor instalado ("paquete/clase"). */
+        fun serviceName(ctx: Context, key: String): String =
+            if (key.isEmpty()) "el reconocedor del celular"
+            else recognitionServices(ctx).firstOrNull { it.first == key }?.second ?: key.substringBefore('/')
+
         /** Quien pasa tu voz a texto con el micro de Rika, para mostrarlo en la app. */
         fun pipeName(ctx: Context, prefs: Prefs): String = when (val key = prefs.pipeRecognizer) {
             "" -> "el reconocedor de voz del celular"
@@ -949,14 +1042,15 @@ class Ears(private val ctx: Context, private val prefs: Prefs, private val liste
         }
 
         /** Pedido al reconocedor; con [audio], escucha ese tubo en vez del microfono (Android 13+). */
-        fun recognizerIntent(ctx: Context, prefs: Prefs, audio: ParcelFileDescriptor?) =
+        fun recognizerIntent(ctx: Context, prefs: Prefs, audio: ParcelFileDescriptor?, preferOffline: Boolean = prefs.offlineAsr) =
             Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE, prefs.language)
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
                 putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, ctx.packageName)
-                if (prefs.offlineAsr) putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+                // Solo si se puede: pedirlo sin tener el español descargado deja al reconocedor sordo.
+                if (preferOffline) putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
                 // Le dice al reconocedor que espere «Mia» (no todos lo usan; a los demas no les afecta).
                 if (Build.VERSION.SDK_INT >= 33) putStringArrayListExtra(RecognizerIntent.EXTRA_BIASING_STRINGS, arrayListOf("Mia"))
                 if (audio != null && Build.VERSION.SDK_INT >= 33) {

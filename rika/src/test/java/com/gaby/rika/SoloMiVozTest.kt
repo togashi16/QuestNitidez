@@ -41,6 +41,17 @@ class SoloMiVozTest {
     }
 
     @Test
+    fun microNormalPrimeroElQueYaFunciono() {
+        val google = "com.google.android.tts/x.Google"
+        val samsung = "com.samsung.android.bixby.agent/.R"
+        assertEquals(listOf("", google, samsung), Ears.orderNormal("", listOf(google, samsung)))
+        assertEquals(listOf(samsung, "", google), Ears.orderNormal(samsung, listOf(google, samsung)))
+        // Si ya no esta instalado, se ignora.
+        assertEquals(listOf("", google), Ears.orderNormal("com.viejo/.X", listOf(google)))
+        assertEquals(listOf(""), Ears.orderNormal("", emptyList()))
+    }
+
+    @Test
     fun limpiaLoQueTranscribeGemini() {
         assertEquals("Mia, ¿qué hora es?", CloudEars.clean("Mia, ¿qué hora es?\n"))
         assertEquals("Mia, abre WhatsApp", CloudEars.clean("«Mia, abre WhatsApp»"))

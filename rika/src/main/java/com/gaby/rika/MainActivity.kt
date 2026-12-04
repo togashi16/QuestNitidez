@@ -69,6 +69,8 @@ class MainActivity : Activity() {
     private lateinit var strictLabel: TextView
     private lateinit var strictBar: SeekBar
     private var trainer: VoiceTrainer? = null
+    private var micTest: MicTest? = null
+    private lateinit var recognizerLabel: TextView
     private val onLevel: (Float) -> Unit = { levelBar.progress = (it * 100).toInt() }
     private val io = Executors.newSingleThreadExecutor()
     private var testVoice: Voice? = null
@@ -115,6 +117,14 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        micTest?.let {
+            it.cancel()
+            if (RikaService.running) try {
+                startService(Intent(this, RikaService::class.java).setAction(RikaService.ACTION_RELEASE))
+            } catch (_: Exception) {
+            }
+        }
+        micTest = null
         trainer?.let {
             // Se cerro la app a media prueba de voz: que Rika vuelva a escuchar.
             it.cancel()
@@ -229,6 +239,8 @@ class MainActivity : Activity() {
             if (prefs.voiceVolume == 0) "como esté el celular" else "${prefs.voiceVolume} %"
         boostLabel.text = "Refuerzo extra: " + if (prefs.voiceBoost == 0) "sin refuerzo" else "+${prefs.voiceBoost} dB"
         micLabel.text = "Micrófono: ${Mic.nameOf(this, prefs.micDevice)}"
+        recognizerLabel.text = "Reconocedor de voz del micrófono normal: " +
+            prefs.normalRecognizer.let { if (it.isEmpty()) "el del celular" else Ears.serviceName(this, it) }
         gainLabel.text = if (Mic.canBoost()) {
             "Sensibilidad: ×" + String.format(Locale("es"), "%.1f", prefs.micGain / 10f) +
                 if (prefs.micGain == 10) " (normal)" else ""
@@ -370,6 +382,73 @@ class MainActivity : Activity() {
         dialog.show()
         // Un momentito para que Rika suelte el micrófono.
         window.decorView.postDelayed({ if (trainer === t) t.start() }, 700)
+    }
+
+    // ---------------- Probar el micrófono normal ----------------
+
+    private fun testNormalMic() = withPermissions { openMicTest() }
+
+    private fun openMicTest() {
+        val serviceWasOn = RikaService.running
+        if (serviceWasOn) startService(Intent(this, RikaService::class.java).setAction(RikaService.ACTION_HOLD))
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(24), dp(8), dp(24), dp(8))
+        }
+        val step = label("", 14f, muted)
+        val phrase = label("«Mia, ¿qué hora es?»", 22f, accent, bold = true).apply { setPadding(0, dp(8), 0, dp(8)) }
+        val state = label("Preparando…", 15f, fg)
+        val bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            progressTintList = ColorStateList.valueOf(accent)
+            progressBackgroundTintList = ColorStateList.valueOf(field)
+        }
+        box.addView(step)
+        box.addView(phrase)
+        box.addView(state)
+        box.addView(bar, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(12)).apply { topMargin = dp(12) })
+        box.addView(hint("Cuando veas «Te escucho», di la frase con tu voz normal. Se prueba con cada reconocedor de voz de tu celular."))
+        var done = false
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("🧪 Probar el micrófono normal")
+            .setView(box)
+            .setCancelable(false)
+            .setNegativeButton("Cancelar", null)
+            .create()
+        fun close() {
+            micTest?.cancel()
+            micTest = null
+            if (serviceWasOn && RikaService.running) {
+                startService(Intent(this, RikaService::class.java).setAction(RikaService.ACTION_RELEASE))
+            }
+            showSound()
+            offlineAsr.isChecked = prefs.offlineAsr
+        }
+        dialog.setOnDismissListener { if (!done) close() }
+        val t = MicTest(this, prefs, object : MicTest.Ui {
+            override fun step(index: Int, total: Int, name: String) {
+                step.text = "Prueba ${index + 1} de $total · $name"
+                state.text = "Abriendo el reconocedor…"
+            }
+
+            override fun status(text: String) { state.text = text }
+            override fun level(v: Float) { bar.progress = (v * 100).toInt() }
+
+            override fun finished(ok: Boolean, message: String) {
+                done = true
+                close()
+                step.text = if (ok) "¡Funciona!" else "No se pudo"
+                phrase.text = if (ok) "✔" else "✖"
+                state.text = message
+                bar.progress = 0
+                RikaState.add((if (ok) "🎤 " else "⚠ ") + message)
+                dialog.getButton(AlertDialog.BUTTON_NEGATIVE)?.text = "Cerrar"
+            }
+        })
+        micTest = t
+        dialog.show()
+        // Un momentito para que Rika suelte el micrófono.
+        window.decorView.postDelayed({ if (micTest === t) t.start() }, 700)
     }
 
     private fun saveCity() {
@@ -632,6 +711,12 @@ class MainActivity : Activity() {
         sound.addView(button("🎙 Elegir micrófono") { pickMic() }, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, dp(52)
         ).apply { topMargin = dp(8); bottomMargin = dp(6) })
+        recognizerLabel = label("", 14f, fg).apply { setPadding(0, dp(4), 0, 0) }
+        sound.addView(recognizerLabel)
+        sound.addView(button("🧪 Probar el micrófono normal") { testNormalMic() }, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, dp(52)
+        ).apply { topMargin = dp(6); bottomMargin = dp(6) })
+        sound.addView(hint("Si con «Solo mi voz» apagado Rika no te entiende, toca «Probar el micrófono normal»: te pide decir una frase con cada reconocedor de voz de tu celular y se queda con el que te entienda."))
         gainLabel = label("", 14f, fg).apply { setPadding(0, dp(6), 0, 0) }
         sound.addView(gainLabel)
         gainBar = seek(Prefs.MAX_GAIN - 10, { prefs.micGain = it + 10; showSound() }, onDone = { reloadEars() })
