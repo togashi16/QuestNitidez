@@ -2,6 +2,9 @@ package com.gaby.rika
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.media.AudioFormat
+import android.media.AudioRecord
+import android.media.MediaRecorder
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -28,8 +31,67 @@ class MicTest(private val ctx: Context, private val prefs: Prefs, private val ui
     private var cancelled = false
     private var current: SpeechRecognizer? = null
     private val notes = ArrayList<String>()
+    private var micOk = false
 
     fun start() {
+        ui.step(0, 1, "el micrófono")
+        ui.status("Revisando que le llegue sonido al micrófono… di algo o haz ruido")
+        Thread {
+            val peak = rawPeak()
+            main.post {
+                if (cancelled) return@post
+                when {
+                    peak == BUSY -> ui.finished(false, "No pude abrir el micrófono: otra app lo está usando (una llamada, " +
+                        "la grabadora, otra app de voz). Ciérrala y vuelve a probar.")
+                    peak == 0 -> ui.finished(false, "Al micrófono no le llega nada de sonido (todo en silencio total). Casi " +
+                        "siempre es que está apagado el «Acceso al micrófono»: baja la barra de ajustes rápidos y actívalo " +
+                        "(en Samsung también en Ajustes › Seguridad y privacidad › Privacidad). Luego vuelve a probar.")
+                    else -> {
+                        micOk = true
+                        recognizers()
+                    }
+                }
+            }
+        }.apply { isDaemon = true }.start()
+    }
+
+    /**
+     * Graba 2 s con el micro (como lo haria cualquier app) y devuelve el sonido mas fuerte: 0 es
+     * silencio total (el micro esta bloqueado), [BUSY] que no se pudo abrir.
+     */
+    @SuppressLint("MissingPermission") // la app pide el permiso antes de la prueba
+    private fun rawPeak(): Int {
+        val rate = 16_000
+        val min = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
+        val rec = try {
+            AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, rate, AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT, maxOf(min, rate))
+        } catch (_: Exception) {
+            return BUSY
+        }
+        try {
+            if (rec.state != AudioRecord.STATE_INITIALIZED) return BUSY
+            rec.startRecording()
+            if (rec.recordingState != AudioRecord.RECORDSTATE_RECORDING) return BUSY
+            val buf = ShortArray(1_600)
+            var peak = 0
+            val end = android.os.SystemClock.elapsedRealtime() + 2_000
+            while (android.os.SystemClock.elapsedRealtime() < end && !cancelled) {
+                val n = rec.read(buf, 0, buf.size)
+                if (n < 0) return BUSY
+                for (i in 0 until n) peak = maxOf(peak, kotlin.math.abs(buf[i].toInt()))
+                main.post { ui.level((peak / 8_000f).coerceIn(0f, 1f)) }
+            }
+            return peak
+        } catch (_: Exception) {
+            return BUSY
+        } finally {
+            try { rec.stop() } catch (_: Exception) {}
+            rec.release()
+        }
+    }
+
+    private fun recognizers() {
         val names = Ears.recognitionServices(ctx).toMap()
         val list = ArrayList<Candidate>()
         for (key in Ears.normalCandidates(ctx, prefs)) {
@@ -50,7 +112,8 @@ class MicTest(private val ctx: Context, private val prefs: Prefs, private val ui
     private fun next(list: List<Candidate>, i: Int) {
         if (cancelled) return
         if (i >= list.size) {
-            ui.finished(false, "Ningún reconocedor de voz de tu celular me entendió con el micrófono normal:\n" +
+            ui.finished(false, (if (micOk) "Al micrófono sí le llega sonido, pero ningún" else "Ningún") +
+                " reconocedor de voz de tu celular me entendió:\n" +
                 notes.joinToString("\n") + "\n\nRevisa que la app de Google esté actualizada y que tenga permiso de micrófono.")
             return
         }
@@ -80,9 +143,18 @@ class MicTest(private val ctx: Context, private val prefs: Prefs, private val ui
     private fun tryOne(c: Candidate, done: (String?, String) -> Unit) {
         cleanup()
         var finished = false
-        fun finish(heard: String?, why: String) {
+        var low = Float.MAX_VALUE
+        var high = -Float.MAX_VALUE
+        fun finish(heard: String?, why0: String) {
             if (finished) return
             finished = true
+            // ¿Le llego tu voz al reconocedor? (si la barrita ni se movio, no le llega el sonido)
+            val why = when {
+                heard != null -> why0
+                high < low -> "$why0 (no mostró ningún sonido)"
+                high - low < 1f -> "$why0 (no le llegó tu voz: la barrita no se movió)"
+                else -> "$why0 (sí oyó sonido pero no entendió)"
+            }
             main.removeCallbacksAndMessages(TOKEN)
             cleanup()
             ui.level(0f)
@@ -98,7 +170,11 @@ class MicTest(private val ctx: Context, private val prefs: Prefs, private val ui
         r.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) { ui.status("🎤 Te escucho: di «Mia, ¿qué hora es?»") }
             override fun onBeginningOfSpeech() {}
-            override fun onRmsChanged(rmsdB: Float) { ui.level(((rmsdB + 2f) / 12f).coerceIn(0f, 1f)) }
+            override fun onRmsChanged(rmsdB: Float) {
+                low = minOf(low, rmsdB)
+                high = maxOf(high, rmsdB)
+                ui.level(((rmsdB + 2f) / 12f).coerceIn(0f, 1f))
+            }
             override fun onBufferReceived(buffer: ByteArray?) {}
             override fun onEndOfSpeech() { ui.status("Pensando…") }
             override fun onEvent(eventType: Int, params: Bundle?) {}
@@ -134,5 +210,6 @@ class MicTest(private val ctx: Context, private val prefs: Prefs, private val ui
     companion object {
         private val TOKEN = Any()
         private const val TIMEOUT_MS = 12_000L
+        private const val BUSY = -1
     }
 }

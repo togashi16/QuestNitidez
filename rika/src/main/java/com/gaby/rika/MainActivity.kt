@@ -587,7 +587,7 @@ class MainActivity : Activity() {
         sound.addView(button("🧪 Probar el micrófono normal") { testNormalMic() }, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, dp(52)
         ).apply { topMargin = dp(6); bottomMargin = dp(6) })
-        sound.addView(hint("Si Rika no te entiende, toca «Probar el micrófono normal»: te pide decir una frase con cada reconocedor de voz de tu celular y se queda con el que te entienda."))
+        sound.addView(hint("Si Rika no te escucha, toca «Probar el micrófono normal»: primero revisa que al micrófono le llegue sonido (si no, te dice qué activar) y luego te pide decir una frase con cada reconocedor de voz de tu celular y se queda con el que te entienda. Debajo de la barrita 🎤 de arriba ves si está escuchando o qué error da."))
         sound.addView(hint("Rika contesta en cuanto terminas tu frase (como medio segundo de silencio). Si dejas la frase a medias («pon la canción de…»), te espera un poquito más para que termines."))
         root.addView(sound)
 

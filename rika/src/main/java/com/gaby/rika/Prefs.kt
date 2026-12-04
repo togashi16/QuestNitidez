@@ -13,6 +13,11 @@ class Prefs(ctx: Context) {
         if (OLD_KEYS.any { sp.contains(it) }) {
             sp.edit().apply { OLD_KEYS.forEach { remove(it) } }.apply()
         }
+        // 1.15: el micro normal vuelve a como venia (el reconocedor del celular, con internet), que
+        // es como te escuchaba bien; si ese falla, Rika prueba sola los demas.
+        if (!sp.getBoolean("mig_mic_115", false)) {
+            sp.edit().putBoolean("offline_asr", false).remove("normal_recognizer").putBoolean("mig_mic_115", true).apply()
+        }
     }
 
     var geminiKey: String
