@@ -112,6 +112,23 @@ class AppLauncher(private val ctx: Context) {
         }
     }
 
+    /** Abre una pantalla de la propia Rika desde segundo plano. False si Android no lo deja. */
+    fun startOwn(i: Intent): Boolean = try {
+        when {
+            MainActivity.visible || CloserService.instance != null -> {
+                ctx.startActivity(i)
+                true
+            }
+            Settings.canDrawOverlays(ctx) -> {
+                startWithOverlay(i)
+                true
+            }
+            else -> false
+        }
+    } catch (_: Exception) {
+        false
+    }
+
     private fun startWithOverlay(i: Intent) {
         val wm = ctx.getSystemService(WindowManager::class.java)
         val v = View(ctx)

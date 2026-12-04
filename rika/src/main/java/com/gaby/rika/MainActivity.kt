@@ -50,6 +50,8 @@ class MainActivity : Activity() {
     private lateinit var muteBeep: CheckBox
     private lateinit var offlineAsr: CheckBox
     private lateinit var appsStatus: TextView
+    private lateinit var lockStatusView: TextView
+    private lateinit var lockButton: Button
     private lateinit var closeStatus: TextView
     private lateinit var cityInput: EditText
     private lateinit var weatherStatus: TextView
@@ -482,6 +484,20 @@ class MainActivity : Activity() {
         }
     }
 
+    /** Android 14+: el permiso para encender la pantalla como las alarmas (puede venir apagado). */
+    private fun canUseFullScreen(): Boolean = Build.VERSION.SDK_INT < 34 ||
+        getSystemService(android.app.NotificationManager::class.java).canUseFullScreenIntent()
+
+    private fun allowFullScreen() {
+        if (Build.VERSION.SDK_INT < 34) return
+        try {
+            startActivity(Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, Uri.parse("package:$packageName")))
+            toast("Activa «Permitir notificaciones de pantalla completa» para Rika.")
+        } catch (_: Exception) {
+            toast("Búscalo en Ajustes › Apps › Rika › Notificaciones de pantalla completa.")
+        }
+    }
+
     private fun refresh() {
         val canClose = CloserService.isEnabled(this)
         closeStatus.text = if (canClose) "✔ Activado: di «Mia, cierra YouTube», «Mia, cierra la app» o «Mia, cierra todo»."
@@ -490,6 +506,11 @@ class MainActivity : Activity() {
         val canOpen = AppLauncher.canOpenApps(this)
         appsStatus.text = if (canOpen) "✔ Permiso listo: di «Mia, abre YouTube»." else "Falta el permiso «Mostrar sobre otras apps»."
         appsStatus.setTextColor(if (canOpen) accent2 else muted)
+        val fullScreen = canUseFullScreen()
+        lockStatusView.text = if (fullScreen) "✔ Puede prender la pantalla para poner música con el celular bloqueado."
+            else "Falta permitir «notificaciones de pantalla completa» para poner música con el celular bloqueado."
+        lockStatusView.setTextColor(if (fullScreen) accent2 else muted)
+        lockButton.visibility = if (fullScreen) View.GONE else View.VISIBLE
         val on = RikaService.running
         statusView.text = if (on) "● ${RikaState.status}" else "○ Apagada"
         statusView.setTextColor(if (on) accent2 else muted)
@@ -663,6 +684,11 @@ class MainActivity : Activity() {
         apps.addView(button("Permitir abrir apps") { allowOpeningApps() }, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, dp(52)
         ).apply { topMargin = dp(10) })
+        apps.addView(hint("🔒 Con el celular bloqueado: en YouTube el video se pone encima de la pantalla de bloqueo, sin desbloquear (YouTube solo deja que suene con la pantalla prendida, así que Rika la deja prendida con poco brillo; si la apagas, se pausa). Spotify primero intenta empezar solo; si no, Rika prende la pantalla y te pide desbloquear (huella, cara o PIN) y la pone. Después puedes bloquear y Spotify sigue sonando."))
+        lockStatusView = label("", 14f, muted, bold = true).apply { setPadding(0, dp(6), 0, 0) }
+        apps.addView(lockStatusView)
+        lockButton = button("Permitir pantalla completa") { allowFullScreen() }
+        apps.addView(lockButton, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(52)).apply { topMargin = dp(10) })
         root.addView(apps)
 
         // Clima

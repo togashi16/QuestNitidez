@@ -17,6 +17,8 @@ class Music(private val ctx: Context, private val prefs: Prefs) {
      * Lo que se va a abrir. [retry]: Spotify a veces solo abre y no reproduce si estaba
      * cerrado; si a los segundos no suena nada, se le vuelve a pedir. [pressPlay]: si a los
      * [pressAfterMs] no suena nada, le da play. [note]: que se encontro (para el historial).
+     * [videos]: los videos encontrados (para ponerlos en la pantalla de bloqueo). [alt]: otra
+     * forma de pedirlo que a veces arranca sola (Spotify con ":play"), para el reintento.
      */
     data class Plan(
         val target: AppLauncher.Target,
@@ -27,6 +29,8 @@ class Music(private val ctx: Context, private val prefs: Prefs) {
         val pressPlay: Boolean,
         val pressAfterMs: Long = 3_000,
         val note: String? = null,
+        val videos: List<YouTube.Video> = emptyList(),
+        val alt: AppLauncher.Target? = null,
     )
 
     private val pm = ctx.packageManager
@@ -60,12 +64,12 @@ class Music(private val ctx: Context, private val prefs: Prefs) {
             App.SPOTIFY -> spotify(q, missing)
             App.YOUTUBE_MUSIC -> {
                 // Primero el video exacto (se reproduce solo); si no se encontro, que YouTube Music lo busque.
-                val v = YouTube.search(q, prefs)
+                val vs = YouTube.searchMany(q, prefs)
                 val play = playFromSearch(App.YOUTUBE_MUSIC, q)
-                if (v == null && resolves(play)) Plan(target(app, play), app, null, missing, retry = true, pressPlay = false)
-                else youtube(q, v, music = true, missing = missing)
+                if (vs.isEmpty() && resolves(play)) Plan(target(app, play), app, null, missing, retry = true, pressPlay = false)
+                else youtube(q, vs, music = true, missing = missing)
             }
-            App.YOUTUBE -> youtube(q, YouTube.search(q, prefs), music = false, missing = missing)
+            App.YOUTUBE -> youtube(q, YouTube.searchMany(q, prefs), music = false, missing = missing)
         }
     }
 
@@ -83,8 +87,11 @@ class Music(private val ctx: Context, private val prefs: Prefs) {
         if (found != null) {
             val track = view(Uri.parse(found.uri), app.pkg)
             if (resolves(track)) {
+                // "spotify:track:ID:play": segun usuarios de Spotify, asi arranca sola; si no la entiende,
+                // la primera vez se usa el enlace normal (el que se sabe que abre la cancion).
+                val autoplay = view(Uri.parse(found.uri + ":play"), app.pkg)
                 return Plan(target(app, track), app, found.label, missing, retry = true, pressPlay = false,
-                    note = "🎵 Encontré «${found.label}» en Spotify")
+                    note = "🎵 Encontré «${found.label}» en Spotify", alt = target(app, autoplay))
             }
         }
         val note = "⚠ No encontré «$q» exacta para Spotify; la busco ahí (tócala si no empieza sola)"
@@ -106,8 +113,9 @@ class Music(private val ctx: Context, private val prefs: Prefs) {
         return Plan(target(app, i), app, null, missing, retry = false, pressPlay = false)
     }
 
-    private fun youtube(q: String, v: YouTube.Video?, music: Boolean, missing: App?): Plan {
+    private fun youtube(q: String, vs: List<YouTube.Video>, music: Boolean, missing: App?): Plan {
         val app = if (music) App.YOUTUBE_MUSIC else App.YOUTUBE
+        val v = vs.firstOrNull()
         val pkg = app.pkg.takeIf { installed(app) }
         val results = Uri.parse("https://www.youtube.com/results?search_query=" + Uri.encode(q))
         val options = if (v != null) {
@@ -127,7 +135,7 @@ class Music(private val ctx: Context, private val prefs: Prefs) {
         else "⚠ No pude buscar «$q» en YouTube; abro los resultados"
         // Si a los segundos el video no arranco solo, se le da play.
         return Plan(target(app, i), app, title, missing, retry = false, pressPlay = v != null && pkg != null,
-            pressAfterMs = 6_000, note = note)
+            pressAfterMs = 6_000, note = note, videos = vs)
     }
 
     private fun view(uri: Uri, pkg: String?) = Intent(Intent.ACTION_VIEW, uri).apply { if (pkg != null) setPackage(pkg) }

@@ -1,5 +1,6 @@
 package com.gaby.rika
 
+import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -34,6 +35,7 @@ class RikaService : Service(), Ears.Listener {
         const val ACTION_RELOAD = "com.gaby.rika.RELOAD"
         const val ACTION_HOLD = "com.gaby.rika.HOLD"       // suelta el micro (entrenando tu voz)
         const val ACTION_RELEASE = "com.gaby.rika.RELEASE" // lo retoma
+        const val ACTION_MEDIA_UNLOCKED = "com.gaby.rika.MEDIA_UNLOCKED" // ya desbloqueaste: pone la musica
         const val EXTRA_TEXT = "text"
 
         private const val CHANNEL = "rika"
@@ -106,6 +108,11 @@ class RikaService : Service(), Ears.Listener {
                 mode = Mode.LISTENING
                 ears.hold(true)
                 setStatus("Entrenando tu voz…")
+            }
+            ACTION_MEDIA_UNLOCKED -> lockedPlan?.let {
+                lockedPlan = null
+                // Sin el permiso de abrir apps, la abrio la pantalla de bloqueo.
+                if (AppLauncher.canOpenApps(this)) launchMedia(it, allowLocked = false)
             }
             ACTION_RELEASE -> {
                 ears.hold(false)
@@ -348,7 +355,7 @@ class RikaService : Service(), Ears.Listener {
                 }
                 val (plan, query) = prepared
                 plan.note?.let { RikaState.add(it) }
-                if (MainActivity.visible || AppLauncher.canOpenApps(this)) {
+                if (MainActivity.visible || AppLauncher.canOpenApps(this) || isLocked()) {
                     // Primero habla y luego pone la musica, para no hablar encima de la cancion.
                     say(Music.announce(plan, query)) { launchMedia(plan) }
                 } else {
@@ -362,7 +369,56 @@ class RikaService : Service(), Ears.Listener {
         }
     }
 
-    private fun launchMedia(plan: Music.Plan) {
+    /** La musica que espera a que desbloquees (o al reproductor sobre el bloqueo). */
+    private var lockedPlan: Music.Plan? = null
+
+    private fun isLocked(): Boolean = try {
+        getSystemService(KeyguardManager::class.java).isKeyguardLocked ||
+            !getSystemService(PowerManager::class.java).isInteractive
+    } catch (_: Exception) {
+        false
+    }
+
+    /**
+     * Con el celular bloqueado o la pantalla apagada las apps de musica no arrancan (YouTube no
+     * suena si no se ve, y Spotify espera a que desbloquees):
+     *  - YouTube: el video se pone encima de la pantalla de bloqueo ([LockPlayerActivity]).
+     *  - Spotify y demas: primero se intenta sin despertar la pantalla; si a los segundos no
+     *    suena, se enciende la pantalla y se pide desbloquear, y al desbloquear se pone.
+     */
+    private fun playLocked(plan: Music.Plan) {
+        lockedPlan = plan
+        ears.holdMute(60_000)
+        val title = plan.title ?: plan.app.label
+        if (plan.videos.isNotEmpty()) {
+            RikaState.add("🔒 Celular bloqueado: pongo el video en la pantalla de bloqueo")
+            LockPlayerActivity.show(this, launcher, title, plan.app.label, plan.videos, plan.target.intent)
+            return
+        }
+        val mine = turn
+        if (AppLauncher.canOpenApps(this)) {
+            launcher.launch(plan.alt ?: plan.target, media = true)
+            if (plan.pressPlay) {
+                main.postDelayed({ if (turn == mine && !closed && !music.isPlaying()) music.key(MediaCmd.Key.RESUME) }, 2_500)
+            }
+        }
+        main.postDelayed({
+            if (turn != mine || closed || lockedPlan !== plan) return@postDelayed
+            if (music.isPlaying()) {
+                lockedPlan = null
+                RikaState.add("▶ ${plan.app.label} ya suena con el celular bloqueado")
+                return@postDelayed
+            }
+            RikaState.add("🔓 ${plan.app.label} no empieza con el celular bloqueado: desbloquéalo y la pongo")
+            LockPlayerActivity.show(this, launcher, title, plan.app.label, emptyList(), plan.target.intent)
+        }, 5_000)
+    }
+
+    private fun launchMedia(plan: Music.Plan, allowLocked: Boolean = true) {
+        if (allowLocked && !MainActivity.visible && isLocked()) {
+            playLocked(plan)
+            return
+        }
         ears.holdMute(20_000)
         val r = launcher.launch(plan.target, media = true)
         if (r == AppLauncher.Result.FAILED) RikaState.add("⚠ No pude abrir ${plan.app.label}")
@@ -384,7 +440,8 @@ class RikaService : Service(), Ears.Listener {
         ++turn
         voice.stop()
         Chime.play(rising = key != MediaCmd.Key.PAUSE)
-        music.key(key)
+        // Si el video suena en la pantalla de bloqueo, se controla ahi.
+        if (!LockPlayerActivity.handle(key)) music.key(key)
         if (key != MediaCmd.Key.PAUSE) ears.holdMute(15_000)
         RikaState.add("Tú: $question")
         RikaState.add(

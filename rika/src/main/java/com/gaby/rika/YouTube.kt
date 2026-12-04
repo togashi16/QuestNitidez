@@ -21,9 +21,15 @@ object YouTube {
     private val versionRe = Regex("\"INNERTUBE_CLIENT_VERSION\":\"([0-9.]+)\"")
 
     /** Bloquea el hilo: llamar en segundo plano. */
-    fun search(query: String, prefs: Prefs): Video? {
+    fun search(query: String, prefs: Prefs): Video? = searchMany(query, prefs, 1).firstOrNull()
+
+    /**
+     * Los primeros [max] videos (el primero es el que se pone; los demas sirven si ese no se
+     * deja ver fuera de YouTube, p. ej. con el celular bloqueado). Bloquea el hilo.
+     */
+    fun searchMany(query: String, prefs: Prefs, max: Int = 4): List<Video> {
         try {
-            innertube(query, prefs.ytVersion)?.let { return it }
+            innertube(query, prefs.ytVersion, max).takeIf { it.isNotEmpty() }?.let { return it }
         } catch (_: Exception) {
         }
         return try {
@@ -31,15 +37,15 @@ object YouTube {
                 "https://www.youtube.com/results?hl=es&search_query=" + URLEncoder.encode(query, "UTF-8"),
                 mapOf("User-Agent" to UA, "Accept-Language" to "es-419,es;q=0.9", "Cookie" to "CONSENT=YES+1; SOCS=CAI"),
                 maxChars = 3_000_000,
-            ) { firstVideo(it) != null }
+            ) { videos(it, max).size >= max }
             versionRe.find(page)?.groupValues?.get(1)?.let { if (it != prefs.ytVersion) prefs.ytVersion = it }
-            firstVideo(page) ?: anyVideo(page)
+            videos(page, max).ifEmpty { listOfNotNull(anyVideo(page)) }
         } catch (_: Exception) {
-            null
+            emptyList()
         }
     }
 
-    private fun innertube(query: String, version: String): Video? {
+    private fun innertube(query: String, version: String, max: Int): List<Video> {
         val client = JSONObject()
             .put("clientName", "WEB")
             .put("clientVersion", version)
@@ -54,8 +60,8 @@ object YouTube {
             mapOf("Content-Type" to "application/json", "User-Agent" to UA, "Accept-Language" to "es-419,es;q=0.9"),
             body.toString().toByteArray(Charsets.UTF_8),
             maxChars = 600_000,
-        ) { firstVideo(it) != null }
-        return if (code in 200..299) firstVideo(text) ?: anyVideo(text) else null
+        ) { videos(it, max).size >= max }
+        return if (code in 200..299) videos(text, max).ifEmpty { listOfNotNull(anyVideo(text)) } else emptyList()
     }
 
     private val anyId = Regex("\"videoId\":\"([A-Za-z0-9_-]{11})\"")
@@ -64,18 +70,30 @@ object YouTube {
     fun anyVideo(text: CharSequence): Video? = anyId.find(text)?.let { Video(it.groupValues[1], null) }
 
     /** El primer video de los resultados (id y titulo). */
-    fun firstVideo(text: CharSequence): Video? {
-        val i = text.indexOf(MARK)
-        if (i < 0) return null
-        val idStart = i + MARK.length
-        if (text.length < idStart + 12) return null
-        val id = text.substring(idStart, idStart + 11)
-        if (text[idStart + 11] != '"' || !id.all { it.isLetterOrDigit() || it == '-' || it == '_' }) return null
-        // El titulo viene poco despues; si aun no llega, se espera a leer mas.
-        val t = text.indexOf(TITLE, idStart)
-        if (t < 0 || t - idStart > 6000) return if (text.length - idStart > 6000) Video(id, null) else null
-        val title = jsonString(text, t + TITLE.length) ?: return null
-        return Video(id, title)
+    fun firstVideo(text: CharSequence): Video? = videos(text, 1).firstOrNull()
+
+    /** Los primeros [max] videos completos de los resultados (sin repetir). */
+    fun videos(text: CharSequence, max: Int): List<Video> {
+        val out = ArrayList<Video>()
+        var from = 0
+        while (out.size < max) {
+            val i = text.indexOf(MARK, from)
+            if (i < 0) break
+            val idStart = i + MARK.length
+            if (text.length < idStart + 12) break
+            from = idStart
+            val id = text.substring(idStart, idStart + 11)
+            if (text[idStart + 11] != '"' || !id.all { it.isLetterOrDigit() || it == '-' || it == '_' }) continue
+            // El titulo viene poco despues; si aun no llega, se espera a leer mas.
+            val t = text.indexOf(TITLE, idStart)
+            val v = if (t < 0 || t - idStart > 6000) {
+                if (text.length - idStart > 6000) Video(id, null) else break
+            } else {
+                Video(id, jsonString(text, t + TITLE.length) ?: break)
+            }
+            if (out.none { it.id == v.id }) out += v
+        }
+        return out
     }
 
     /** Lee una cadena JSON que empieza en [from] (despues de la comilla). */

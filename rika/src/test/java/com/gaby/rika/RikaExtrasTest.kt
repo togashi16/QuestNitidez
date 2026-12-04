@@ -63,6 +63,20 @@ class RikaExtrasTest {
     }
 
     @Test
+    fun variosVideosDeYouTube() {
+        fun r(id: String, t: String) = "{\"videoRenderer\":{\"videoId\":\"$id\",\"thumbnail\":{},\"title\":{\"runs\":[{\"text\":\"$t\"}]}}},"
+        val page = "{\"contents\":[" + r("kJQP7kiw5Fk", "Despacito") + r("kJQP7kiw5Fk", "repetido") + r("72UO0v5ESUo", "Despacito (Audio)") +
+            r("whwe0KD_rGw", "Despacito Letra") + "]}"
+        val vs = YouTube.videos(page, 4)
+        assertEquals(listOf("kJQP7kiw5Fk", "72UO0v5ESUo", "whwe0KD_rGw"), vs.map { it.id })
+        assertEquals("Despacito (Audio)", vs[1].title)
+        assertEquals(listOf("kJQP7kiw5Fk"), YouTube.videos(page, 1).map { it.id })
+        // El ultimo aun no trae titulo: se devuelven solo los completos.
+        val cut = "{\"contents\":[" + r("kJQP7kiw5Fk", "Despacito") + "{\"videoRenderer\":{\"videoId\":\"72UO0v5ESUo\",\"thu"
+        assertEquals(listOf("kJQP7kiw5Fk"), YouTube.videos(cut, 4).map { it.id })
+    }
+
+    @Test
     fun tituloCorto() {
         assertEquals("Bad Bunny - Tití Me Preguntó", Music.shortTitle("Bad Bunny - Tití Me Preguntó (Video Oficial) | Un Verano Sin Ti"))
         assertEquals("Luis Fonsi - Despacito ft. Daddy Yankee", Music.shortTitle("Luis Fonsi - Despacito ft. Daddy Yankee"))
