@@ -22,6 +22,10 @@ jobs:
         with:
           gradle-version: "8.9"
 
+      # La Capturadora 4K tiene codigo nativo (C/C++): NDK y CMake
+      - name: Instalar NDK y CMake
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;27.2.12479018" "cmake;3.22.1" > /dev/null
+
       - name: Compilar
         run: |
           set -o pipefail
@@ -36,14 +40,21 @@ jobs:
           name: QuestNitidez-apk
           path: app/build/outputs/apk/debug/app-debug.apk
 
+      - name: Subir APK de la Capturadora 4K
+        uses: actions/upload-artifact@v4
+        with:
+          name: Capturadora4K-apk
+          path: capturadora/build/outputs/apk/debug/capturadora-debug.apk
+
       - name: Guardar APK en la rama "apk"
         if: github.ref == 'refs/heads/main'
         run: |
           mkdir out && cp app/build/outputs/apk/debug/app-debug.apk out/QuestNitidez.apk
+          cp capturadora/build/outputs/apk/debug/capturadora-debug.apk out/Capturadora4K.apk
           cd out
           git init -q -b apk
           git config user.name "github-actions"
           git config user.email "actions@github.com"
-          git add QuestNitidez.apk
+          git add QuestNitidez.apk Capturadora4K.apk
           git commit -qm "APK compilado"
           git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}" apk

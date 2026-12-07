@@ -1,0 +1,982 @@
+package com.gaby.capturadora
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.app.Activity
+import android.app.AlertDialog
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.ContentValues
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.graphics.PixelFormat
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.hardware.usb.UsbConstants
+import android.hardware.usb.UsbDevice
+import android.hardware.usb.UsbDeviceConnection
+import android.hardware.usb.UsbManager
+import android.os.Build
+import android.os.Bundle
+import android.os.Environment
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.provider.MediaStore
+import android.util.TypedValue
+import android.view.GestureDetector
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.ScaleGestureDetector
+import android.view.SurfaceHolder
+import android.view.SurfaceView
+import android.view.View
+import android.view.ViewGroup
+import android.view.WindowInsets
+import android.view.WindowInsetsController
+import android.view.WindowManager
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.TextView
+import android.widget.Toast
+import java.nio.ByteBuffer
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import kotlin.math.max
+import kotlin.math.min
+
+/**
+ * Capturadora 4K
+ *
+ * Muestra y graba la senal HDMI (por ejemplo de una PS5) que entrega una capturadora
+ * USB (UVC) conectada al celular. La imagen se recibe a la resolucion completa de la
+ * capturadora, hasta 3840x2160 a 60 fps, aunque la pantalla del celular sea menor:
+ * solo se reduce al mostrarla; grabaciones y capturas se guardan a resolucion completa.
+ */
+class MainActivity : Activity(), SurfaceHolder.Callback, GlRenderer.Callbacks, AudioEngine.Listener {
+
+    private lateinit var usb: UsbManager
+    private lateinit var prefs: Prefs
+    private lateinit var renderer: GlRenderer
+    private lateinit var audio: AudioEngine
+    private val main = Handler(Looper.getMainLooper())
+    private val io = Executors.newSingleThreadExecutor()     // USB y grabacion, en orden
+    private val saver = Executors.newSingleThreadExecutor()  // guardar capturas de imagen
+
+    // ---- Estado de la captura (se cambia en el hilo io)
+    private val nativeLock = Any()
+    @Volatile private var handle = 0L
+    private var connection: UsbDeviceConnection? = null
+    @Volatile private var device: UsbDevice? = null
+    @Volatile private var modes: List<CaptureMode> = emptyList()
+    @Volatile private var currentMode: CaptureMode? = null
+    @Volatile private var autoMode = true
+    @Volatile private var usbSpeed = 0
+    @Volatile private var recorder: Recorder? = null
+    @Volatile private var recordStartMs = 0L
+    @Volatile private var modeStartMs = 0L
+    @Volatile private var started = false
+    @Volatile private var permissionPending = false
+    private var askedPermissions = false
+
+    // ---- Vistas
+    private lateinit var surfaceView: SurfaceView
+    private lateinit var controls: View
+    private lateinit var statusText: TextView
+    private lateinit var statsText: TextView
+    private lateinit var hintBox: View
+    private lateinit var hintTitle: TextView
+    private lateinit var hintBody: TextView
+    private lateinit var recBadge: TextView
+    private lateinit var recButton: TextView
+    private lateinit var audioButton: TextView
+    private var viewW = 0
+    private var viewH = 0
+    private var hintShown = true
+    private val hideControls = Runnable { setControlsVisible(false) }
+
+    // Colores
+    private val accent = Color.parseColor("#4FC3F7")
+    private val fg = Color.parseColor("#E8EAF0")
+    private val muted = Color.parseColor("#9AA0B4")
+    private val red = Color.parseColor("#FF5252")
+
+    // =====================================================================
+    // Ciclo de vida
+    // =====================================================================
+
+    // Antes de Android 13 no existe RECEIVER_NOT_EXPORTED. No hay riesgo: ATTACHED/DETACHED
+    // solo los envia el sistema, y el permiso USB se vuelve a comprobar con hasPermission().
+    @SuppressLint("UnspecifiedRegisterReceiverFlag")
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        usb = getSystemService(Context.USB_SERVICE) as UsbManager
+        prefs = Prefs(this)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        window.attributes = window.attributes.apply {
+            layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        }
+        setContentView(buildUi())
+
+        renderer = GlRenderer(this).apply {
+            scaleMode = prefs.scaleMode
+            colorRange = prefs.colorRange
+            colorMatrix = prefs.colorMatrix
+            start()
+        }
+        audio = AudioEngine(this, this).apply { monitorEnabled = prefs.monitorAudio }
+
+        val filter = IntentFilter().apply {
+            addAction(ACTION_USB_PERMISSION)
+            addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
+            addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
+        }
+        if (Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(usbReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            registerReceiver(usbReceiver, filter)
+        }
+        showHint(TITLE_NO_DEVICE, BODY_NO_DEVICE)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        started = true
+        enterImmersive()
+        main.post(statsTick)
+        ensurePermissionsThenConnect()
+    }
+
+    override fun onStop() {
+        started = false
+        main.removeCallbacks(statsTick)
+        io.execute { disconnectBlocking() }
+        super.onStop()
+    }
+
+    override fun onDestroy() {
+        unregisterReceiver(usbReceiver)
+        io.execute { disconnectBlocking() }
+        io.shutdown()
+        io.awaitTermination(5, TimeUnit.SECONDS)
+        renderer.shutdown()
+        saver.shutdown()
+        super.onDestroy()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.action == UsbManager.ACTION_USB_DEVICE_ATTACHED) connect()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) enterImmersive()
+    }
+
+    // =====================================================================
+    // Permisos y USB
+    // =====================================================================
+
+    private fun ensurePermissionsThenConnect() {
+        val missing = arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)
+            .filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+        if (missing.isNotEmpty() && !askedPermissions) {
+            askedPermissions = true
+            requestPermissions(missing.toTypedArray(), REQ_PERMISSIONS)
+            return
+        }
+        connect()
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQ_PERMISSIONS && started) connect()
+    }
+
+    private val usbReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            val dev: UsbDevice? = if (Build.VERSION.SDK_INT >= 33) {
+                intent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                intent.getParcelableExtra(UsbManager.EXTRA_DEVICE)
+            }
+            when (intent.action) {
+                ACTION_USB_PERMISSION -> {
+                    permissionPending = false
+                    val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false) ||
+                        (dev != null && usb.hasPermission(dev))
+                    if (granted) connect() else showHint(TITLE_USB_DENIED, BODY_USB_DENIED)
+                }
+                UsbManager.ACTION_USB_DEVICE_ATTACHED -> connect()
+                UsbManager.ACTION_USB_DEVICE_DETACHED -> {
+                    if (dev != null && dev.deviceName == device?.deviceName) {
+                        io.execute {
+                            disconnectBlocking()
+                            showHint(TITLE_NO_DEVICE, BODY_NO_DEVICE)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun findCaptureDevice(): UsbDevice? = usb.deviceList.values.firstOrNull { d ->
+        (0 until d.interfaceCount).any { d.getInterface(it).interfaceClass == UsbConstants.USB_CLASS_VIDEO }
+    }
+
+    private fun requestUsbPermission(dev: UsbDevice) {
+        val intent = Intent(ACTION_USB_PERMISSION).setPackage(packageName)
+        val flags = PendingIntent.FLAG_UPDATE_CURRENT or
+            (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
+        usb.requestPermission(dev, PendingIntent.getBroadcast(this, 0, intent, flags))
+    }
+
+    private fun connect() {
+        if (!started) return
+        io.execute { connectBlocking() }
+    }
+
+    private fun connectBlocking() {
+        if (handle != 0L || !started) return
+        val dev = findCaptureDevice()
+        if (dev == null) {
+            showHint(TITLE_NO_DEVICE, BODY_NO_DEVICE)
+            return
+        }
+        if (!usb.hasPermission(dev)) {
+            if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+                showHint(TITLE_CAMERA_PERMISSION, BODY_CAMERA_PERMISSION)
+                return
+            }
+            if (!permissionPending) {
+                permissionPending = true
+                main.post { requestUsbPermission(dev) }
+            }
+            showHint("Permiso USB", "Acepta el aviso de Android para usar la capturadora.")
+            return
+        }
+        openBlocking(dev)
+    }
+
+    private fun openBlocking(dev: UsbDevice) {
+        showHint("Conectando…", dev.productName ?: "Capturadora USB")
+        val conn = usb.openDevice(dev)
+        if (conn == null) {
+            showHint("No se pudo abrir la capturadora", "Desconéctala y vuelve a conectarla.")
+            return
+        }
+        val h = NativeCapture.nativeCreate()
+        val r = NativeCapture.nativeOpen(h, conn.fileDescriptor)
+        if (r != 0) {
+            val msg = NativeCapture.nativeLastError(h)
+            NativeCapture.nativeDestroy(h)
+            conn.close()
+            showHint("No se pudo abrir la capturadora", msg)
+            return
+        }
+        val list = CaptureMode.parse(NativeCapture.nativeModes(h))
+        connection = conn
+        device = dev
+        modes = list
+        usbSpeed = NativeCapture.nativeUsbSpeed(h)
+        synchronized(nativeLock) { handle = h }
+
+        val usable = CaptureMode.sorted(list)
+        if (usable.isEmpty()) {
+            val formats = list.map { it.formatName }.distinct().joinToString()
+            showHint("Formato no compatible", "La capturadora solo ofrece: $formats")
+            return
+        }
+        val saved = prefs.savedModeKey(dev)?.let { k -> usable.firstOrNull { it.key() == k } }
+        autoMode = saved == null
+        startModeBlocking(saved ?: CaptureMode.best(list)!!)
+        audio.start(dev.productName)
+    }
+
+    private fun decodeThreadsFor(m: CaptureMode): Int {
+        if (m.kind != CaptureMode.KIND_MJPEG) return 1
+        if (prefs.decodeThreads > 0) return prefs.decodeThreads
+        val cores = Runtime.getRuntime().availableProcessors()
+        return if (m.pixels > 2_500_000) min(max(cores - 2, 2), 5) else 2
+    }
+
+    /** Arranca (o cambia) el modo de video. Si falla prueba modos mas livianos. */
+    private fun startModeBlocking(mode: CaptureMode) {
+        val h = handle
+        if (h == 0L) return
+        stopRecordingBlocking()
+        renderer.setSource(0)
+        NativeCapture.nativeStop(h)
+        currentMode = null
+
+        var firstError: String? = null
+        for (m in listOf(mode) + CaptureMode.fallbacks(modes, mode)) {
+            val r = NativeCapture.nativeStart(
+                h, m.kind, m.iface, m.formatIndex, m.frameIndex, m.width, m.height, m.interval, decodeThreadsFor(m),
+            )
+            if (r == 0) {
+                currentMode = m
+                modeStartMs = SystemClock.elapsedRealtime()
+                renderer.setSource(h)
+                showHint("Esperando imagen…", m.label())
+                if (m != mode) toast("No se pudo usar ${mode.label()} ($firstError). Usando ${m.label()}.")
+                return
+            }
+            if (firstError == null) firstError = NativeCapture.nativeLastError(h)
+        }
+        showHint("No se pudo iniciar el video", firstError ?: "")
+    }
+
+    private fun disconnectBlocking() {
+        stopRecordingBlocking()
+        audio.stop()
+        renderer.setSource(0)
+        val h = handle
+        if (h != 0L) {
+            NativeCapture.nativeStop(h)
+            NativeCapture.nativeClose(h)
+            synchronized(nativeLock) {
+                handle = 0L
+                NativeCapture.nativeDestroy(h)
+            }
+        }
+        connection?.close()
+        connection = null
+        device = null
+        currentMode = null
+        modes = emptyList()
+        usbSpeed = 0
+    }
+
+    // =====================================================================
+    // Grabacion y capturas
+    // =====================================================================
+
+    private fun toggleRecording() {
+        if (recorder != null) io.execute { stopRecordingBlocking() } else io.execute { startRecordingBlocking() }
+    }
+
+    private fun startRecordingBlocking() {
+        if (recorder != null) return
+        val mode = currentMode
+        if (mode == null || renderer.frameWidth <= 0) {
+            toast("Todavía no llega video para grabar")
+            return
+        }
+        val w = renderer.frameWidth
+        val hgt = renderer.frameHeight
+        val fps = max(1, mode.fpsRounded)
+        val cfg = Recorder.chooseVideoConfig(w, hgt, fps, prefs.recQuality)
+        if (cfg == null) {
+            toast("Este celular no tiene un codificador de video compatible")
+            return
+        }
+        val af = if (audio.active) Recorder.AudioFormat(audio.sampleRate, audio.channels) else null
+        val rec = Recorder(this, cfg, af)
+        val surface = try {
+            rec.start()
+        } catch (t: Throwable) {
+            toast("No se pudo iniciar la grabación: ${t.message}")
+            return
+        }
+        val minInterval = if (cfg.fps < fps) 1_000_000_000L / cfg.fps * 85 / 100 else 0L
+        renderer.setEncoder(surface, cfg.width, cfg.height, minInterval)
+        audio.recorder = rec
+        recorder = rec
+        recordStartMs = SystemClock.elapsedRealtime()
+        var msg = "Grabando ${cfg.width}×${cfg.height} a ${cfg.fps} fps (${cfg.codecLabel})"
+        if (cfg.width < w || cfg.fps < fps) msg += ". Tu celular no puede codificar ${w}×$hgt a $fps fps."
+        if (af == null) msg += " Sin audio."
+        toast(msg)
+        main.post { updateRecordingUi(false) }
+    }
+
+    private fun stopRecordingBlocking() {
+        val rec = recorder ?: return
+        recorder = null
+        audio.recorder = null
+        renderer.setEncoder(null, 0, 0, 0)
+        main.post { updateRecordingUi(true) }
+        val uri = rec.stop()
+        main.post { updateRecordingUi(false) }
+        toast(if (uri != null) "Video guardado en Películas/Capturadora" else "No se pudo guardar el video")
+    }
+
+    private fun takeScreenshot() {
+        if (renderer.frameWidth <= 0) {
+            toast("Todavía no llega imagen")
+            return
+        }
+        renderer.requestScreenshot()
+    }
+
+    override fun onScreenshot(pixels: ByteBuffer, width: Int, height: Int) {
+        saver.execute {
+            try {
+                val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                bmp.copyPixelsFromBuffer(pixels)
+                val name = "Captura_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date()) + ".jpg"
+                val values = ContentValues().apply {
+                    put(MediaStore.Images.Media.DISPLAY_NAME, name)
+                    put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+                    put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/Capturadora")
+                    put(MediaStore.Images.Media.IS_PENDING, 1)
+                }
+                val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                    ?: throw IllegalStateException("MediaStore")
+                contentResolver.openOutputStream(uri)?.use { bmp.compress(Bitmap.CompressFormat.JPEG, 97, it) }
+                values.clear()
+                values.put(MediaStore.Images.Media.IS_PENDING, 0)
+                contentResolver.update(uri, values, null, null)
+                bmp.recycle()
+                toast("Captura ${width}×$height guardada en Imágenes/Capturadora")
+            } catch (t: Throwable) {
+                toast("No se pudo guardar la captura: ${t.message}")
+            }
+        }
+    }
+
+    override fun onRendererError(message: String) {
+        toast("Error de video: $message")
+    }
+
+    override fun onAudioState(active: Boolean, message: String?) {
+        main.post { updateAudioButton() }
+        if (message != null) toast(message)
+    }
+
+    // =====================================================================
+    // Interfaz
+    // =====================================================================
+
+    private fun dp(v: Int) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), resources.displayMetrics).toInt()
+
+    private fun label(size: Float, color: Int, bold: Boolean = false) = TextView(this).apply {
+        textSize = size
+        setTextColor(color)
+        if (bold) typeface = Typeface.DEFAULT_BOLD
+    }
+
+    private fun pill(text: String, color: Int = fg, onClick: () -> Unit) = TextView(this).apply {
+        this.text = text
+        textSize = 14f
+        setTextColor(color)
+        typeface = Typeface.DEFAULT_BOLD
+        gravity = Gravity.CENTER
+        setPadding(dp(14), dp(8), dp(14), dp(8))
+        background = GradientDrawable().apply {
+            cornerRadius = dp(18).toFloat()
+            setColor(Color.argb(170, 29, 33, 48))
+            setStroke(dp(1), Color.argb(90, 255, 255, 255))
+        }
+        setOnClickListener {
+            onClick()
+            scheduleHideControls()
+        }
+    }
+
+    private fun buildUi(): View {
+        val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
+
+        surfaceView = SurfaceView(this).apply {
+            holder.setFormat(PixelFormat.RGBA_8888)
+            holder.addCallback(this@MainActivity)
+        }
+        root.addView(surfaceView, FrameLayout.LayoutParams(MATCH, MATCH))
+        setupGestures()
+
+        // Mensaje central (sin video)
+        val hint = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(dp(48), dp(64), dp(48), dp(32))
+        }
+        hintTitle = label(22f, fg, bold = true).apply { gravity = Gravity.CENTER }
+        hintBody = label(15f, muted).apply {
+            gravity = Gravity.CENTER
+            setPadding(0, dp(8), 0, dp(16))
+        }
+        hint.addView(hintTitle)
+        hint.addView(hintBody)
+        hint.addView(pill("Cómo conectar la PS5", accent) { showHelp() })
+        hintBox = hint
+        root.addView(hint, FrameLayout.LayoutParams(MATCH, MATCH))
+
+        // Barra superior
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(20), dp(10), dp(20), dp(22))
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                intArrayOf(Color.argb(210, 0, 0, 0), Color.TRANSPARENT),
+            )
+        }
+        statusText = label(13f, fg).apply { maxLines = 2 }
+        bar.addView(statusText, LinearLayout.LayoutParams(0, WRAP, 1f))
+        fun addButton(v: View) {
+            bar.addView(v, LinearLayout.LayoutParams(WRAP, WRAP).apply { marginStart = dp(8) })
+        }
+        addButton(pill("Modo") { showModeDialog() })
+        addButton(pill("Foto") { takeScreenshot() })
+        recButton = pill("● Grabar", red) { toggleRecording() }
+        addButton(recButton)
+        audioButton = pill("Audio") { toggleAudio() }
+        addButton(audioButton)
+        addButton(pill("Ajustes") { showSettings() })
+        controls = bar
+        root.addView(bar, FrameLayout.LayoutParams(MATCH, WRAP, Gravity.TOP))
+
+        // Estadisticas (abajo a la izquierda)
+        statsText = label(11f, fg).apply {
+            typeface = Typeface.MONOSPACE
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(8).toFloat()
+                setColor(Color.argb(140, 0, 0, 0))
+            }
+        }
+        root.addView(statsText, FrameLayout.LayoutParams(WRAP, WRAP, Gravity.BOTTOM or Gravity.START).apply {
+            setMargins(dp(16), dp(16), dp(16), dp(16))
+        })
+
+        // Indicador de grabacion (abajo a la derecha, visible aunque se oculten los controles)
+        recBadge = label(14f, Color.WHITE, bold = true).apply {
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(16).toFloat()
+                setColor(Color.argb(200, 200, 30, 30))
+            }
+            visibility = View.GONE
+        }
+        root.addView(recBadge, FrameLayout.LayoutParams(WRAP, WRAP, Gravity.BOTTOM or Gravity.END).apply {
+            setMargins(dp(16), dp(16), dp(16), dp(16))
+        })
+
+        updateAudioButton()
+        return root
+    }
+
+    private fun setupGestures() {
+        val scale = ScaleGestureDetector(this, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+            override fun onScale(d: ScaleGestureDetector): Boolean {
+                zoomAround(renderer.zoom * d.scaleFactor, d.focusX, d.focusY)
+                return true
+            }
+        })
+        val gestures = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
+            override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
+                surfaceView.performClick()
+                setControlsVisible(!controlsVisible())
+                return true
+            }
+
+            override fun onDoubleTap(e: MotionEvent): Boolean {
+                // Doble toque: alterna entre "ver todo" y "1 pixel del video = 1 pixel de pantalla"
+                if (renderer.zoom > 1.01f) {
+                    resetZoom()
+                } else {
+                    val fw = renderer.frameWidth
+                    val fh = renderer.frameHeight
+                    if (fw > 0) {
+                        val z = ViewTransform.pixelExactZoom(viewW, viewH, fw, fh, renderer.scaleMode)
+                        zoomAround(if (z > 1.05f) z else 2f, e.x, e.y)
+                    }
+                }
+                return true
+            }
+
+            override fun onScroll(e1: MotionEvent?, e2: MotionEvent, dx: Float, dy: Float): Boolean {
+                if (renderer.zoom <= 1.001f || viewW == 0) return false
+                setPan(renderer.panX - 2f * dx / viewW, renderer.panY + 2f * dy / viewH)
+                return true
+            }
+        })
+        @Suppress("ClickableViewAccessibility")
+        surfaceView.setOnTouchListener { _, ev ->
+            scale.onTouchEvent(ev)
+            gestures.onTouchEvent(ev)
+            true
+        }
+    }
+
+    private fun zoomAround(newZoom: Float, x: Float, y: Float) {
+        if (viewW == 0 || viewH == 0) return
+        val old = renderer.zoom
+        val z = newZoom.coerceIn(1f, 8f)
+        val k = z / old
+        val fx = 2f * x / viewW - 1f
+        val fy = 1f - 2f * y / viewH
+        renderer.zoom = z
+        setPan(fx - (fx - renderer.panX) * k, fy - (fy - renderer.panY) * k)
+    }
+
+    private fun setPan(px: Float, py: Float) {
+        val fw = max(1, renderer.frameWidth)
+        val fh = max(1, renderer.frameHeight)
+        val (cx, cy) = ViewTransform.clampPan(viewW, viewH, fw, fh, renderer.scaleMode, renderer.zoom, px, py)
+        renderer.panX = cx
+        renderer.panY = cy
+        renderer.requestRedraw()
+    }
+
+    private fun resetZoom() {
+        renderer.zoom = 1f
+        renderer.panX = 0f
+        renderer.panY = 0f
+        renderer.requestRedraw()
+    }
+
+    private fun controlsVisible() = controls.visibility == View.VISIBLE
+
+    private fun setControlsVisible(visible: Boolean) {
+        main.removeCallbacks(hideControls)
+        controls.visibility = if (visible || hintShown) View.VISIBLE else View.GONE
+        statsText.visibility = if ((visible || hintShown) && prefs.showStats) View.VISIBLE else View.GONE
+        if (visible) scheduleHideControls()
+    }
+
+    private fun scheduleHideControls() {
+        main.removeCallbacks(hideControls)
+        if (!hintShown) main.postDelayed(hideControls, 5000)
+    }
+
+    private fun showHint(title: String, body: String) {
+        main.post {
+            hintShown = true
+            hintTitle.text = title
+            hintBody.text = body
+            hintBox.visibility = View.VISIBLE
+            setControlsVisible(true)
+        }
+    }
+
+    private fun hideHint() {
+        if (!hintShown) return
+        hintShown = false
+        hintBox.visibility = View.GONE
+        setControlsVisible(true)
+    }
+
+    private fun toast(msg: String) {
+        main.post { Toast.makeText(this, msg, Toast.LENGTH_LONG).show() }
+    }
+
+    private fun updateRecordingUi(saving: Boolean) {
+        when {
+            saving -> {
+                recButton.text = "Guardando…"
+                recBadge.visibility = View.VISIBLE
+                recBadge.text = "Guardando video…"
+            }
+            recorder != null -> {
+                recButton.text = "■ Detener"
+                recBadge.visibility = View.VISIBLE
+            }
+            else -> {
+                recButton.text = "● Grabar"
+                recBadge.visibility = View.GONE
+            }
+        }
+    }
+
+    private fun toggleAudio() {
+        if (!audio.active) {
+            val name = device?.productName
+            if (device == null) {
+                toast("Conecta la capturadora primero")
+            } else {
+                io.execute { audio.start(name) }
+            }
+            return
+        }
+        val on = !audio.monitorEnabled
+        audio.monitorEnabled = on
+        prefs.monitorAudio = on
+        updateAudioButton()
+        toast(if (on) "Sonido en el celular activado" else "Sonido en el celular silenciado (se sigue grabando)")
+    }
+
+    private fun updateAudioButton() {
+        audioButton.text = when {
+            !audio.active -> "Audio ✕"
+            audio.monitorEnabled -> "Audio ♪"
+            else -> "Silencio"
+        }
+    }
+
+    private fun enterImmersive() {
+        if (Build.VERSION.SDK_INT >= 30) {
+            window.setDecorFitsSystemWindows(false)
+            window.insetsController?.let {
+                it.hide(WindowInsets.Type.systemBars())
+                it.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            window.decorView.systemUiVisibility = (View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                or View.SYSTEM_UI_FLAG_FULLSCREEN
+                or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN)
+        }
+    }
+
+    // ---- Dialogos
+
+    private val dialogTheme = android.R.style.Theme_DeviceDefault_Dialog_Alert
+
+    private fun showModeDialog() {
+        val dev = device
+        val list = CaptureMode.sorted(modes)
+        if (dev == null || list.isEmpty()) {
+            toast("Conecta la capturadora primero")
+            return
+        }
+        val best = CaptureMode.best(modes)
+        val labels = listOf("Automático (${best?.label()})") + list.map { it.label() }
+        val checked = if (autoMode) 0 else list.indexOf(currentMode) + 1
+        AlertDialog.Builder(this, dialogTheme)
+            .setTitle("Resolución de captura · ${speedLabel(usbSpeed)}")
+            .setSingleChoiceItems(labels.toTypedArray(), checked) { d, which ->
+                d.dismiss()
+                val m = if (which == 0) best else list[which - 1]
+                prefs.saveModeKey(dev, if (which == 0) null else m?.key())
+                autoMode = which == 0
+                if (m != null) {
+                    if (recorder != null) toast("Se detuvo la grabación para cambiar de modo")
+                    io.execute { startModeBlocking(m) }
+                }
+            }
+            .setNegativeButton("Cerrar", null)
+            .show()
+    }
+
+    private fun choose(title: String, names: Array<String>, current: Int, onPick: (Int) -> Unit) {
+        AlertDialog.Builder(this, dialogTheme)
+            .setTitle(title)
+            .setSingleChoiceItems(names, current) { d, which ->
+                d.dismiss()
+                onPick(which)
+            }
+            .show()
+    }
+
+    private fun showSettings() {
+        val scaleNames = arrayOf("Ajustar (bordes negros)", "Llenar la pantalla (recorta)", "Estirar")
+        val rangeNames = arrayOf("Automático", "Completo (0-255, PC)", "Limitado (16-235, TV)")
+        val matrixNames = arrayOf("Automática", "BT.601", "BT.709 (HD)")
+        val qualityNames = arrayOf("Normal (archivos chicos)", "Alta", "Máxima (archivos grandes)")
+        val threadNames = arrayOf("Automático", "1", "2", "3", "4", "5", "6")
+        val items = arrayOf(
+            "Imagen: " + scaleNames[prefs.scaleMode],
+            "Rango de color: " + rangeNames[prefs.colorRange],
+            "Matriz de color: " + matrixNames[prefs.colorMatrix],
+            "Calidad de grabación: " + qualityNames[prefs.recQuality],
+            "Hilos para MJPEG: " + threadNames[prefs.decodeThreads.coerceIn(0, 6)],
+            "Estadísticas: " + if (prefs.showStats) "visibles" else "ocultas",
+            "Ayuda: cómo conectar la PS5",
+        )
+        AlertDialog.Builder(this, dialogTheme)
+            .setTitle("Ajustes")
+            .setItems(items) { _, which ->
+                when (which) {
+                    0 -> choose("Imagen", scaleNames, prefs.scaleMode) {
+                        prefs.scaleMode = it
+                        renderer.scaleMode = it
+                        resetZoom()
+                    }
+                    1 -> choose("Rango de color (si se ve lavado o muy oscuro)", rangeNames, prefs.colorRange) {
+                        prefs.colorRange = it
+                        renderer.colorRange = it
+                    }
+                    2 -> choose("Matriz de color", matrixNames, prefs.colorMatrix) {
+                        prefs.colorMatrix = it
+                        renderer.colorMatrix = it
+                    }
+                    3 -> choose("Calidad de grabación", qualityNames, prefs.recQuality) { prefs.recQuality = it }
+                    4 -> choose("Hilos para decodificar MJPEG", threadNames, prefs.decodeThreads) {
+                        prefs.decodeThreads = it
+                        currentMode?.let { m -> io.execute { startModeBlocking(m) } }
+                    }
+                    5 -> {
+                        prefs.showStats = !prefs.showStats
+                        setControlsVisible(true)
+                    }
+                    6 -> showHelp()
+                }
+            }
+            .show()
+    }
+
+    private fun showHelp() {
+        AlertDialog.Builder(this, dialogTheme)
+            .setTitle("Cómo conectar la PS5")
+            .setMessage(HELP_TEXT)
+            .setPositiveButton("Entendido", null)
+            .show()
+    }
+
+    // ---- Estadisticas
+
+    private val lastStats = LongArray(NativeCapture.STATS_SIZE)
+    private val stats = LongArray(NativeCapture.STATS_SIZE)
+    private var lastDrawn = 0L
+    private var lastTickNs = 0L
+
+    private val statsTick = object : Runnable {
+        override fun run() {
+            updateStats()
+            main.postDelayed(this, 500)
+        }
+    }
+
+    private fun updateStats() {
+        val now = System.nanoTime()
+        val dt = if (lastTickNs == 0L) 0.5 else (now - lastTickNs) / 1e9
+        lastTickNs = now
+
+        val have = synchronized(nativeLock) {
+            if (handle != 0L) {
+                NativeCapture.nativeStats(handle, stats)
+                true
+            } else {
+                false
+            }
+        }
+        if (!have) stats.fill(0)
+        if (stats[0] < lastStats[0]) lastStats.fill(0)  // se reinicio la captura
+        fun rate(i: Int) = (stats[i] - lastStats[i]) / dt
+        val inFps = rate(0)
+        val outFps = rate(1)
+        val dropFps = rate(2)
+        val mbps = rate(4) * 8 / 1e6
+        val decCount = stats[6] - lastStats[6]
+        val decMs = if (decCount > 0) (stats[5] - lastStats[5]) / decCount / 1e6 else 0.0
+        val drawn = renderer.framesDrawn
+        val drawFps = max(0L, drawn - lastDrawn) / dt
+        lastDrawn = drawn
+        System.arraycopy(stats, 0, lastStats, 0, stats.size)
+
+        val dev = device
+        val mode = currentMode
+        val fw = renderer.frameWidth
+        val fh = renderer.frameHeight
+
+        // Estado
+        statusText.text = if (dev == null) {
+            "Capturadora 4K"
+        } else {
+            val name = dev.productName ?: "Capturadora USB"
+            val line2 = mode?.let { (if (autoMode) "Auto · " else "") + it.label() } ?: "Sin video"
+            var s = "$name · ${speedLabel(usbSpeed)}\n$line2"
+            if (usbSpeed in 1..3) s += " · USB 2.0: para 4K60 usa puerto y cable USB 3"
+            s
+        }
+
+        // Imagen llegando o no
+        if (mode != null && fw > 0) {
+            hideHint()
+        } else if (mode != null && SystemClock.elapsedRealtime() - modeStartMs > 4000) {
+            if (stats[0] > 0 && stats[1] == 0L) {
+                showHint("Llegan datos pero no se pueden mostrar", "Prueba otro modo en «Modo» (por ejemplo MJPEG).")
+            } else {
+                showHint(TITLE_NO_SIGNAL, BODY_NO_SIGNAL)
+            }
+        }
+
+        val sizeNow = if (fw > 0) "${fw}×$fh" else "-"
+
+        if (prefs.showStats && mode != null) {
+            val sb = StringBuilder()
+            sb.append(String.format(Locale.US, "Entrada   %5.1f fps  %6.0f Mb/s\n", inFps, mbps))
+            if (mode.kind == CaptureMode.KIND_MJPEG) {
+                sb.append(String.format(Locale.US, "Decodif.  %5.1f fps  %5.1f ms (%d hilos)\n", outFps, decMs, decodeThreadsFor(mode)))
+            }
+            sb.append(String.format(Locale.US, "Pantalla  %5.1f fps  %s → %d×%d\n", drawFps, sizeNow, viewW, viewH))
+            sb.append(String.format(Locale.US, "Descartes %5.1f/s  errores %d", dropFps, stats[3]))
+            statsText.text = sb.toString()
+        } else if (prefs.showStats) {
+            statsText.text = "Sin video"
+        }
+
+        // Tiempo de grabacion
+        if (recorder != null) {
+            val s = (SystemClock.elapsedRealtime() - recordStartMs) / 1000
+            recBadge.text = String.format(Locale.US, "● REC %02d:%02d", s / 60, s % 60)
+        }
+    }
+
+    private fun speedLabel(s: Int) = when (s) {
+        1, 2 -> "USB 1.1"
+        3 -> "USB 2.0"
+        4 -> "USB 3 (5 Gb/s)"
+        5 -> "USB 3 (10 Gb/s)"
+        6 -> "USB 3 (20 Gb/s)"
+        else -> "USB"
+    }
+
+    // =====================================================================
+    // Superficie
+    // =====================================================================
+
+    override fun surfaceCreated(holder: SurfaceHolder) = Unit
+
+    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+        viewW = width
+        viewH = height
+        renderer.setWindow(holder.surface, width, height)
+    }
+
+    override fun surfaceDestroyed(holder: SurfaceHolder) {
+        renderer.setWindow(null, 0, 0)
+    }
+
+    companion object {
+        private const val ACTION_USB_PERMISSION = "com.gaby.capturadora.USB_PERMISSION"
+        private const val REQ_PERMISSIONS = 1
+        private const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
+        private const val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
+
+        private const val TITLE_NO_DEVICE = "Conecta tu capturadora"
+        private const val BODY_NO_DEVICE =
+            "PS5 → HDMI → capturadora USB → celular (USB-C).\nLa app se abre sola al conectarla."
+        private const val TITLE_USB_DENIED = "Permiso USB rechazado"
+        private const val BODY_USB_DENIED = "Desconecta y vuelve a conectar la capturadora y acepta el aviso."
+        private const val TITLE_CAMERA_PERMISSION = "Falta el permiso de cámara"
+        private const val BODY_CAMERA_PERMISSION =
+            "Android solo deja abrir capturadoras USB a apps con permiso de cámara.\n" +
+                "Actívalo en Ajustes → Apps → Capturadora 4K → Permisos."
+        private const val TITLE_NO_SIGNAL = "Conectada, pero no llega imagen"
+        private const val BODY_NO_SIGNAL =
+            "• En la PS5 desactiva HDCP: Ajustes → Sistema → HDMI → Habilitar HDCP.\n" +
+                "• Revisa que el HDMI vaya a la entrada (IN) de la capturadora.\n" +
+                "• Prueba otro modo en «Modo»."
+
+        private const val HELP_TEXT =
+            "1. En la PS5: Ajustes → Sistema → HDMI → desactiva «Habilitar HDCP». " +
+                "Con HDCP activo la capturadora recibe la imagen en negro.\n\n" +
+                "2. Conexión: PS5 (HDMI OUT) → entrada HDMI IN de la capturadora → cable USB-C → celular. " +
+                "Si la capturadora tiene HDMI OUT puedes conectar también tu TV o monitor.\n\n" +
+                "3. 4K a 60 fps: la capturadora debe entregar 3840×2160 a 60 fps por USB (USB 3.0 o mejor) " +
+                "y el puerto USB-C del celular debe ser USB 3. Las capturadoras USB 2.0 suelen llegar a " +
+                "1080p 60 fps o 4K 30 fps. En «Modo» ves todo lo que ofrece la tuya.\n\n" +
+                "4. Si la PS5 envía HDR los colores se ven lavados: Ajustes → Pantalla y video → " +
+                "Salida de video → HDR: desactivado.\n\n" +
+                "5. La imagen siempre se recibe a la resolución completa de la capturadora, aunque la " +
+                "pantalla del celular sea menor: se reduce solo para verla. Las fotos y los videos se " +
+                "guardan a resolución completa (si el codificador del celular soporta 4K). " +
+                "Doble toque o pellizco para ver los pixeles 1:1.\n\n" +
+                "6. Usa un cargador o un hub con carga si la sesión es larga: la capturadora consume batería."
+    }
+}
