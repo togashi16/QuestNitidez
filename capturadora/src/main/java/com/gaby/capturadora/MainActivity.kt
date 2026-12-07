@@ -27,6 +27,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.provider.MediaStore
+import android.util.Log
 import android.util.TypedValue
 import android.view.GestureDetector
 import android.view.Gravity
@@ -48,6 +49,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
 import kotlin.math.max
 import kotlin.math.min
@@ -119,19 +121,19 @@ class MainActivity : Activity(), SurfaceHolder.Callback, GlRenderer.Callbacks, A
         super.onCreate(savedInstanceState)
         usb = getSystemService(Context.USB_SERVICE) as UsbManager
         prefs = Prefs(this)
+        // Antes de construir la interfaz: los botones leen el estado del audio y del video.
+        audio = AudioEngine(this, this).apply { monitorEnabled = prefs.monitorAudio }
+        renderer = GlRenderer(this).apply {
+            scaleMode = prefs.scaleMode
+            colorRange = prefs.colorRange
+            colorMatrix = prefs.colorMatrix
+        }
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         window.attributes = window.attributes.apply {
             layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
         }
         setContentView(buildUi())
-
-        renderer = GlRenderer(this).apply {
-            scaleMode = prefs.scaleMode
-            colorRange = prefs.colorRange
-            colorMatrix = prefs.colorMatrix
-            start()
-        }
-        audio = AudioEngine(this, this).apply { monitorEnabled = prefs.monitorAudio }
+        renderer.start()
 
         val filter = IntentFilter().apply {
             addAction(ACTION_USB_PERMISSION)
@@ -157,13 +159,13 @@ class MainActivity : Activity(), SurfaceHolder.Callback, GlRenderer.Callbacks, A
     override fun onStop() {
         started = false
         main.removeCallbacks(statsTick)
-        io.execute { disconnectBlocking() }
+        runIo { disconnectBlocking() }
         super.onStop()
     }
 
     override fun onDestroy() {
         unregisterReceiver(usbReceiver)
-        io.execute { disconnectBlocking() }
+        runIo { disconnectBlocking() }
         io.shutdown()
         io.awaitTermination(5, TimeUnit.SECONDS)
         renderer.shutdown()
@@ -219,7 +221,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, GlRenderer.Callbacks, A
                 UsbManager.ACTION_USB_DEVICE_ATTACHED -> connect()
                 UsbManager.ACTION_USB_DEVICE_DETACHED -> {
                     if (dev != null && dev.deviceName == device?.deviceName) {
-                        io.execute {
+                        runIo {
                             disconnectBlocking()
                             showHint(TITLE_NO_DEVICE, BODY_NO_DEVICE)
                         }
@@ -240,9 +242,28 @@ class MainActivity : Activity(), SurfaceHolder.Callback, GlRenderer.Callbacks, A
         usb.requestPermission(dev, PendingIntent.getBroadcast(this, 0, intent, flags))
     }
 
+    /**
+     * Ejecuta en el hilo de USB/grabacion. Un error ahi no debe cerrar la app:
+     * se muestra en pantalla para poder saber que paso.
+     */
+    private fun runIo(task: () -> Unit) {
+        try {
+            io.execute {
+                try {
+                    task()
+                } catch (t: Throwable) {
+                    Log.e(TAG, "io", t)
+                    showHint("Ocurrió un error", t.toString())
+                }
+            }
+        } catch (_: RejectedExecutionException) {
+            // La actividad ya se esta cerrando
+        }
+    }
+
     private fun connect() {
         if (!started) return
-        io.execute { connectBlocking() }
+        runIo { connectBlocking() }
     }
 
     private fun connectBlocking() {
@@ -362,7 +383,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, GlRenderer.Callbacks, A
     // =====================================================================
 
     private fun toggleRecording() {
-        if (recorder != null) io.execute { stopRecordingBlocking() } else io.execute { startRecordingBlocking() }
+        if (recorder != null) runIo { stopRecordingBlocking() } else runIo { startRecordingBlocking() }
     }
 
     private fun startRecordingBlocking() {
@@ -695,7 +716,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, GlRenderer.Callbacks, A
             if (device == null) {
                 toast("Conecta la capturadora primero")
             } else {
-                io.execute { audio.start(name) }
+                runIo { audio.start(name) }
             }
             return
         }
@@ -755,7 +776,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, GlRenderer.Callbacks, A
                 autoMode = which == 0
                 if (m != null) {
                     if (recorder != null) toast("Se detuvo la grabación para cambiar de modo")
-                    io.execute { startModeBlocking(m) }
+                    runIo { startModeBlocking(m) }
                 }
             }
             .setNegativeButton("Cerrar", null)
@@ -807,7 +828,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, GlRenderer.Callbacks, A
                     3 -> choose("Calidad de grabación", qualityNames, prefs.recQuality) { prefs.recQuality = it }
                     4 -> choose("Hilos para decodificar MJPEG", threadNames, prefs.decodeThreads) {
                         prefs.decodeThreads = it
-                        currentMode?.let { m -> io.execute { startModeBlocking(m) } }
+                        currentMode?.let { m -> runIo { startModeBlocking(m) } }
                     }
                     5 -> {
                         prefs.showStats = !prefs.showStats
@@ -943,6 +964,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, GlRenderer.Callbacks, A
     }
 
     companion object {
+        private const val TAG = "Capturadora"
         private const val ACTION_USB_PERMISSION = "com.gaby.capturadora.USB_PERMISSION"
         private const val REQ_PERMISSIONS = 1
         private const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT

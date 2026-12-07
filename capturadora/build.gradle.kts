@@ -12,8 +12,8 @@ android {
         applicationId = "com.gaby.capturadora"
         minSdk = 29
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 2
+        versionName = "1.1"
 
         ndk {
             // 4K60 necesita un celular de 64 bits; armeabi-v7a queda para equipos viejos (1080p).
@@ -21,7 +21,7 @@ android {
         }
         externalNativeBuild {
             cmake {
-                arguments += listOf("-DANDROID_STL=c++_static")
+                arguments += listOf("-DANDROID_STL=c++_static", "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON")
             }
         }
     }
@@ -47,4 +47,22 @@ android {
     kotlinOptions {
         jvmTarget = "17"
     }
+
+    // Prueba de arranque con Robolectric: gradle :capturadora:testDebugUnitTest
+    testOptions {
+        unitTests {
+            isIncludeAndroidResources = true
+            all {
+                it.systemProperty(
+                    "robolectric.dependency.repo.url",
+                    "https://maven-central.storage-download.googleapis.com/maven2",
+                )
+            }
+        }
+    }
+}
+
+dependencies {
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.robolectric:robolectric:4.13")
 }
