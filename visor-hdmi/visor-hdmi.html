@@ -1,0 +1,443 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Visor HDMI</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; height: 100%; overflow: hidden; background: #000; color: #e8e8ea;
+    font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  body.oculto { cursor: none; }
+
+  #video { position: fixed; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; }
+
+  #barra {
+    position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%);
+    display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 8px;
+    max-width: calc(100% - 24px); padding: 10px 12px; border-radius: 12px;
+    background: rgba(22, 22, 26, .9); border: 1px solid rgba(255, 255, 255, .1);
+    backdrop-filter: blur(8px); transition: opacity .25s;
+  }
+  #info, #nota {
+    position: fixed; top: 12px; padding: 4px 9px; border-radius: 6px;
+    background: rgba(0, 0, 0, .6); font-size: 12px; color: #c8c8cc; transition: opacity .25s;
+  }
+  #info { left: 12px; font-variant-numeric: tabular-nums; }
+  #nota { left: 50%; transform: translateX(-50%); background: rgba(47, 111, 237, .92); color: #fff; font-size: 13px; }
+  body.oculto #barra, body.oculto #info { opacity: 0; pointer-events: none; }
+
+  label { display: flex; align-items: center; gap: 6px; color: #a4a4ab; }
+  select, button { font: inherit; color: inherit; background: #2a2a30; border: 1px solid #3c3c44; border-radius: 8px; padding: 6px 10px; }
+  select { max-width: 230px; }
+  button { cursor: pointer; white-space: nowrap; }
+  select:hover, button:hover { border-color: #60606b; }
+  button.primario { background: #2f6fed; border-color: #2f6fed; color: #fff; }
+  input[type=range] { width: 90px; accent-color: #2f6fed; }
+
+  #aviso { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; padding: 24px; }
+  #aviso > div {
+    max-width: 560px; padding: 22px 26px; border-radius: 12px; text-align: center;
+    background: rgba(22, 22, 26, .95); border: 1px solid rgba(255, 255, 255, .1);
+  }
+  #aviso p { margin: 0 0 4px; font-size: 15px; }
+  #aviso button { margin-top: 14px; }
+
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<video id="video" autoplay playsinline></video>
+
+<div id="info" hidden></div>
+<div id="nota" hidden></div>
+
+<div id="aviso">
+  <div>
+    <p id="avisoTexto">Iniciando…</p>
+    <button id="reintentar" class="primario" hidden>Reintentar</button>
+  </div>
+</div>
+
+<div id="barra">
+  <label>Video <select id="selVideo" title="Dispositivo de captura"></select></label>
+  <label>Audio <select id="selAudio" title="Sonido que llega por el HDMI"></select></label>
+  <label>Calidad
+    <select id="selCalidad">
+      <option value="1080p60">1080p · 60 fps</option>
+      <option value="1080p30">1080p · 30 fps</option>
+      <option value="720p60">720p · 60 fps</option>
+      <option value="1440p60">1440p · 60 fps</option>
+      <option value="2160p30">4K · 30 fps</option>
+      <option value="auto">Automática</option>
+    </select>
+  </label>
+  <button id="btnSonido" title="Silenciar / activar sonido (M)">Silenciar</button>
+  <input id="volumen" type="range" min="0" max="1" step="0.05" title="Volumen">
+  <button id="btnFlotante" title="Ventana pequeña siempre encima de las demás (P)">Ventana flotante</button>
+  <button id="btnCompleta" title="Pantalla completa (F o doble clic)">Pantalla completa</button>
+</div>
+
+<script>
+'use strict';
+
+const $ = (id) => document.getElementById(id);
+const video = $('video'), info = $('info'), nota = $('nota'), barra = $('barra');
+const aviso = $('aviso'), avisoTexto = $('avisoTexto'), btnReintentar = $('reintentar');
+const selVideo = $('selVideo'), selAudio = $('selAudio'), selCalidad = $('selCalidad');
+const btnSonido = $('btnSonido'), volumen = $('volumen'), btnFlotante = $('btnFlotante'), btnCompleta = $('btnCompleta');
+
+// [ancho, alto, fps]
+const CALIDADES = {
+  '1080p60': [1920, 1080, 60],
+  '1080p30': [1920, 1080, 30],
+  '720p60':  [1280, 720, 60],
+  '1440p60': [2560, 1440, 60],
+  '2160p30': [3840, 2160, 30],
+  'auto': null,
+};
+const SIN_AUDIO = 'ninguno';
+
+// Nombres típicos de capturadoras HDMI (las baratas USB aparecen como "USB Video" y
+// "Digital Audio Interface"), y de cosas que NO son capturadoras.
+const ES_CAPTURADORA = /captur|hdmi|usb ?video|usb ?3|cam ?link|elgato|ezcap|avermedia|live gamer|macrosilicon|ms21\d\d|digital audio interface|game ?capture/i;
+const NO_ES_CAPTURADORA = /webcam|integrated|integrada|facetime|virtual|\bobs\b|iriun|droidcam|snap camera|array|realtek/i;
+
+// ---------- Preferencias (solo se guardan cuando el usuario elige algo a mano) ----------
+const prefs = (() => { try { return JSON.parse(localStorage.getItem('visorHdmi')) || {}; } catch { return {}; } })();
+const guardarPrefs = () => { try { localStorage.setItem('visorHdmi', JSON.stringify(prefs)); } catch {} };
+
+if (prefs.calidad && prefs.calidad in CALIDADES) selCalidad.value = prefs.calidad;
+volumen.value = prefs.volumen ?? 1;
+
+// ---------- Estado ----------
+let streamVideo = null, streamAudio = null;
+let activo = null;              // { video: deviceId, audio: deviceId }
+let ocupado = false;            // hay un iniciar() en marcha
+let pendiente = false;          // se pidió otro iniciar() mientras tanto
+let esperandoDispositivo = false;
+
+// ---------- Avisos ----------
+function mostrarAviso(texto, conBoton = false) {
+  avisoTexto.textContent = texto;
+  btnReintentar.hidden = !conBoton;
+  aviso.hidden = false;
+  mostrarControles();
+}
+const ocultarAviso = () => { aviso.hidden = true; };
+
+let tNota;
+function mostrarNota(texto, ms = 6000) {
+  nota.textContent = texto;
+  nota.hidden = false;
+  clearTimeout(tNota);
+  if (ms) tNota = setTimeout(() => { nota.hidden = true; }, ms);
+}
+const ocultarNota = () => { nota.hidden = true; };
+
+// ---------- Dispositivos ----------
+const puntos = (d) => (ES_CAPTURADORA.test(d.label) ? 2 : 0) - (NO_ES_CAPTURADORA.test(d.label) ? 2 : 0);
+
+function buscar(lista, id, nombre) {
+  return lista.find((d) => d.deviceId === id) || (nombre && lista.find((d) => d.label === nombre)) || null;
+}
+
+function llenar(select, opciones) {
+  select.replaceChildren(...opciones.map(([valor, texto]) => new Option(texto, valor)));
+}
+
+async function listarDispositivos() {
+  const todos = await navigator.mediaDevices.enumerateDevices();
+  const videos = todos.filter((d) => d.kind === 'videoinput' && d.deviceId);
+  // En Windows aparecen "default" y "communications" repetidos: se quitan.
+  const audios = todos.filter((d) => d.kind === 'audioinput' && d.deviceId && !['default', 'communications'].includes(d.deviceId));
+
+  llenar(selVideo, videos.length ? videos.map((d, i) => [d.deviceId, d.label || `Cámara ${i + 1}`])
+                                 : [['', 'Ninguna capturadora conectada']]);
+  llenar(selAudio, [[SIN_AUDIO, 'Sin audio'], ...audios.map((d, i) => [d.deviceId, d.label || `Entrada ${i + 1}`])]);
+
+  // Video: la que eligió el usuario; si no, la que más parezca una capturadora.
+  const v = buscar(videos, prefs.video, prefs.videoNombre) || [...videos].sort((a, b) => puntos(b) - puntos(a))[0];
+  selVideo.value = v ? v.deviceId : '';
+
+  // Audio: la elegida; si no, la de la capturadora. Nunca el micrófono por defecto (haría eco).
+  let a = null;
+  if (prefs.audio !== SIN_AUDIO) {
+    a = buscar(audios, prefs.audio, prefs.audioNombre)
+      || [...audios].filter((d) => puntos(d) > 0).sort((x, y) => puntos(y) - puntos(x))[0]
+      || null;
+  }
+  selAudio.value = a ? a.deviceId : SIN_AUDIO;
+
+  return { videos, audios, videoAuto: !buscar(videos, prefs.video, prefs.videoNombre) && v };
+}
+
+async function hayPermiso() {
+  const todos = await navigator.mediaDevices.enumerateDevices();
+  const conNombre = (tipo) => todos.filter((d) => d.kind === tipo).every((d) => d.label);
+  return todos.some((d) => d.kind === 'videoinput' && d.label) && conNombre('audioinput');
+}
+
+async function pedirPermiso() {
+  let s;
+  try {
+    s = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+  } catch (e) {
+    if (e.name === 'NotAllowedError') throw e;
+    s = await navigator.mediaDevices.getUserMedia({ video: true }); // p. ej. no hay ninguna entrada de audio
+  }
+  s.getTracks().forEach((t) => t.stop());
+}
+
+// ---------- Captura ----------
+function detener() {
+  for (const s of [streamVideo, streamAudio]) {
+    s?.getTracks().forEach((t) => { t.removeEventListener('ended', senalPerdida); t.stop(); });
+  }
+  streamVideo = streamAudio = activo = null;
+  video.srcObject = null;
+  info.hidden = true;
+}
+
+async function iniciar() {
+  if (ocupado) { pendiente = true; return; }
+  ocupado = true;
+  detener();
+  try {
+    if (!selVideo.value) throw Object.assign(new Error('sin dispositivos'), { name: 'NotFoundError' });
+
+    mostrarAviso('Conectando con la capturadora…');
+    const q = CALIDADES[selCalidad.value];
+    const cv = { deviceId: { exact: selVideo.value } };
+    if (q) Object.assign(cv, { width: { ideal: q[0] }, height: { ideal: q[1] }, frameRate: { ideal: q[2] } });
+    streamVideo = await navigator.mediaDevices.getUserMedia({ video: cv });
+    const pistaVideo = streamVideo.getVideoTracks()[0];
+    pistaVideo.addEventListener('ended', senalPerdida);
+
+    // El audio va aparte: si falla, al menos se ve la imagen.
+    let pistaAudio = null;
+    if (selAudio.value !== SIN_AUDIO) {
+      try {
+        streamAudio = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            deviceId: { exact: selAudio.value },
+            echoCancellation: false, noiseSuppression: false, autoGainControl: false,
+            channelCount: { ideal: 2 }, sampleRate: { ideal: 48000 },
+          },
+        });
+        pistaAudio = streamAudio.getAudioTracks()[0];
+      } catch (e) {
+        console.warn('Audio no disponible', e);
+        mostrarNota('No se pudo abrir el audio elegido; se muestra solo la imagen.');
+      }
+    }
+
+    activo = { video: selVideo.value, audio: selAudio.value };
+    esperandoDispositivo = false;
+    video.srcObject = new MediaStream(pistaAudio ? [pistaVideo, pistaAudio] : [pistaVideo]);
+    await reproducir();
+    ocultarAviso();
+    empezarConteoFps();
+    mostrarControles();
+  } catch (e) {
+    detener();
+    mostrarError(e);
+  } finally {
+    ocupado = false;
+    if (pendiente) { pendiente = false; iniciar(); }
+  }
+}
+
+async function reproducir() {
+  video.volume = Number(volumen.value);
+  video.muted = !!prefs.silencio;
+  try {
+    await video.play();
+  } catch (e) {
+    if (e.name !== 'NotAllowedError') throw e;
+    // El navegador no deja sonar nada hasta que hagas clic una vez.
+    video.muted = true;
+    await video.play();
+    if (!prefs.silencio && streamAudio) {
+      mostrarNota('Haz clic en cualquier parte para activar el sonido', 0);
+      document.addEventListener('pointerdown', () => { video.muted = false; ocultarNota(); actualizarBotonSonido(); }, { once: true });
+    }
+  }
+  actualizarBotonSonido();
+}
+
+function senalPerdida() {
+  detener();
+  esperandoDispositivo = true;
+  mostrarAviso('Se perdió la capturadora (¿se desconectó el USB?). Cuando vuelva a conectarse, la imagen regresa sola.', true);
+}
+
+function mostrarError(e) {
+  console.error(e);
+  const ocupada = 'La capturadora está ocupada por otro programa (OBS, Discord, Zoom, la app Cámara…). Ciérralo y pulsa Reintentar.';
+  const textos = {
+    NotAllowedError: 'El navegador no tiene permiso para usar la capturadora. Haz clic en el icono de la cámara (o del candado) arriba a la izquierda de la ventana, elige «Permitir» y pulsa Reintentar.',
+    NotFoundError: 'No encuentro ninguna capturadora. Conéctala a un puerto USB (mejor USB 3.0, el azul) y espera unos segundos: el visor la detecta solo.',
+    NotReadableError: ocupada,
+    AbortError: ocupada,
+    OverconstrainedError: 'La capturadora no acepta esa calidad. Elige otra en «Calidad».',
+  };
+  if (e.name === 'NotFoundError') esperandoDispositivo = true;
+  mostrarAviso(textos[e.name] || `No se pudo abrir la capturadora (${e.name}: ${e.message}).`, true);
+}
+
+async function arranque() {
+  if (!navigator.mediaDevices?.getUserMedia) {
+    mostrarAviso('Este navegador no permite capturar video. Abre el visor con Google Chrome o Microsoft Edge.');
+    return;
+  }
+  try {
+    if (!(await hayPermiso())) {
+      mostrarAviso('Pulsa «Permitir» en el aviso del navegador. La capturadora funciona como una cámara, por eso pide permiso de cámara y micrófono (el micrófono es el sonido que llega por el HDMI).');
+      await pedirPermiso();
+    }
+    const { videoAuto } = await listarDispositivos();
+    if (videoAuto && puntos(videoAuto) <= 0) {
+      mostrarNota(`Usando «${videoAuto.label}». Si no es tu capturadora, cámbiala en «Video».`, 9000);
+    }
+    await iniciar();
+  } catch (e) {
+    mostrarError(e);
+  }
+}
+
+// Conectar / desconectar USB: refresca la lista y, si cambió lo que hay que mostrar, reinicia.
+let tCambio;
+navigator.mediaDevices?.addEventListener('devicechange', () => {
+  clearTimeout(tCambio);
+  tCambio = setTimeout(async () => {
+    if (ocupado || !(await hayPermiso())) return;
+    const { videoAuto } = await listarDispositivos();
+    // No saltar sola a la webcam: solo a la que elegiste o a algo que parezca capturadora.
+    const vale = !videoAuto || puntos(videoAuto) > 0;
+    const distinto = !activo || activo.video !== selVideo.value || activo.audio !== selAudio.value;
+    if (distinto && vale && selVideo.value && (esperandoDispositivo || activo)) iniciar();
+  }, 700);
+});
+
+// ---------- FPS reales ----------
+let cuadros = 0, tFps = performance.now(), fps = 0, idCuadro = 0;
+const soportaRvfc = 'requestVideoFrameCallback' in HTMLVideoElement.prototype;
+
+function contarCuadro() { cuadros++; idCuadro = video.requestVideoFrameCallback(contarCuadro); }
+
+function empezarConteoFps() {
+  if (!soportaRvfc) return;
+  if (idCuadro) video.cancelVideoFrameCallback(idCuadro);
+  cuadros = 0; fps = 0; tFps = performance.now();
+  idCuadro = video.requestVideoFrameCallback(contarCuadro);
+}
+
+setInterval(() => {
+  const ahora = performance.now();
+  fps = Math.round(cuadros * 1000 / (ahora - tFps));
+  cuadros = 0; tFps = ahora;
+  actualizarInfo();
+}, 1000);
+
+function actualizarInfo() {
+  const pista = streamVideo?.getVideoTracks()[0];
+  if (!pista || !video.videoWidth) { info.hidden = true; return; }
+  const ajustes = pista.getSettings();
+  const cuadrosSeg = soportaRvfc ? fps : Math.round(ajustes.frameRate || 0);
+  const partes = [`${video.videoWidth}×${video.videoHeight}`];
+  if (cuadrosSeg) partes.push(`${cuadrosSeg} fps`);
+  partes.push(streamAudio ? 'con audio' : 'sin audio');
+  info.textContent = partes.join(' · ');
+  info.hidden = false;
+}
+
+// ---------- Controles ----------
+selVideo.addEventListener('change', () => {
+  prefs.video = selVideo.value;
+  prefs.videoNombre = selVideo.selectedOptions[0]?.text;
+  guardarPrefs(); selVideo.blur(); iniciar();
+});
+selAudio.addEventListener('change', () => {
+  prefs.audio = selAudio.value;
+  prefs.audioNombre = selAudio.value === SIN_AUDIO ? '' : selAudio.selectedOptions[0]?.text;
+  guardarPrefs(); selAudio.blur(); iniciar();
+});
+selCalidad.addEventListener('change', () => {
+  prefs.calidad = selCalidad.value;
+  guardarPrefs(); selCalidad.blur(); iniciar();
+});
+btnReintentar.addEventListener('click', arranque);
+
+function actualizarBotonSonido() {
+  btnSonido.textContent = video.muted ? 'Activar sonido' : 'Silenciar';
+  btnSonido.disabled = !streamAudio;
+  btnSonido.style.opacity = volumen.style.opacity = streamAudio ? '' : '.4';
+}
+function alternarSonido() {
+  if (!streamAudio) return;
+  video.muted = !video.muted;
+  prefs.silencio = video.muted;
+  guardarPrefs(); ocultarNota(); actualizarBotonSonido();
+}
+btnSonido.addEventListener('click', alternarSonido);
+volumen.addEventListener('input', () => {
+  video.volume = Number(volumen.value);
+  prefs.volumen = video.volume;
+  if (video.muted && video.volume > 0) { video.muted = false; prefs.silencio = false; }
+  guardarPrefs(); actualizarBotonSonido();
+});
+
+function alternarPantallaCompleta() {
+  if (document.fullscreenElement) document.exitFullscreen();
+  else document.documentElement.requestFullscreen().catch(() => {});
+}
+btnCompleta.addEventListener('click', alternarPantallaCompleta);
+video.addEventListener('dblclick', alternarPantallaCompleta);
+document.addEventListener('fullscreenchange', () => {
+  btnCompleta.textContent = document.fullscreenElement ? 'Salir de pantalla completa' : 'Pantalla completa';
+});
+
+async function alternarFlotante() {
+  try {
+    if (document.pictureInPictureElement) await document.exitPictureInPicture();
+    else if (video.srcObject) await video.requestPictureInPicture();
+  } catch (e) { console.warn(e); }
+}
+btnFlotante.hidden = !document.pictureInPictureEnabled;
+btnFlotante.addEventListener('click', alternarFlotante);
+video.addEventListener('enterpictureinpicture', () => { btnFlotante.textContent = 'Volver a esta ventana'; });
+video.addEventListener('leavepictureinpicture', () => { btnFlotante.textContent = 'Ventana flotante'; });
+
+document.addEventListener('keydown', (e) => {
+  if (e.ctrlKey || e.altKey || e.metaKey || ['SELECT', 'INPUT'].includes(e.target.tagName)) return;
+  const tecla = e.key.toLowerCase();
+  if (tecla === 'f') alternarPantallaCompleta();
+  else if (tecla === 'p') alternarFlotante();
+  else if (tecla === 'm') alternarSonido();
+  else return;
+  e.preventDefault();
+});
+
+// Los controles se esconden solos tras unos segundos sin mover el ratón.
+let tControles;
+function mostrarControles() {
+  document.body.classList.remove('oculto');
+  clearTimeout(tControles);
+  tControles = setTimeout(intentarOcultar, 2500);
+}
+function intentarOcultar() {
+  const enUso = barra.matches(':hover') || document.activeElement?.tagName === 'SELECT';
+  if (enUso || !aviso.hidden || !streamVideo) { tControles = setTimeout(intentarOcultar, 1000); return; }
+  document.body.classList.add('oculto');
+}
+for (const ev of ['pointermove', 'pointerdown', 'keydown']) document.addEventListener(ev, mostrarControles);
+
+actualizarBotonSonido();
+arranque();
+</script>
+</body>
+</html>

@@ -17,3 +17,6 @@ GitHub lo compila solo: pestaña **Actions** → último "Compilar APK" → desc
 4. Elige una resolución y vuelve a abrir el juego.
 
 Los cambios se borran al reiniciar las gafas. Si un juego va a tirones, usa "Nitidez media" o "Fábrica".
+
+## Extra: Visor HDMI
+En la carpeta [`visor-hdmi`](visor-hdmi/LEEME.md) hay un visor para ver en una ventana de la PC lo que entra por HDMI (necesita una capturadora HDMI→USB).
