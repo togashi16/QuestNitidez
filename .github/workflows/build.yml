@@ -44,18 +44,28 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: Capturadora4K-apk
-          path: capturadora/build/outputs/apk/debug/capturadora-debug.apk
+          path: capturadora/build/outputs/apk/phone/debug/capturadora-phone-debug.apk
+
+      - name: Subir APK de la Capturadora 4K para Meta Quest
+        uses: actions/upload-artifact@v4
+        with:
+          name: Capturadora4K-Quest-apk
+          path: capturadora/build/outputs/apk/quest/debug/capturadora-quest-debug.apk
+
+      - name: Pruebas de la Capturadora 4K (celular y Quest)
+        run: gradle :capturadora:testPhoneDebugUnitTest :capturadora:testQuestDebugUnitTest
 
       - name: Guardar APK en la rama "apk"
         if: github.ref == 'refs/heads/main'
         run: |
           mkdir out && cp app/build/outputs/apk/debug/app-debug.apk out/QuestNitidez.apk
-          cp capturadora/build/outputs/apk/debug/capturadora-debug.apk out/Capturadora4K.apk
+          cp capturadora/build/outputs/apk/phone/debug/capturadora-phone-debug.apk out/Capturadora4K.apk
+          cp capturadora/build/outputs/apk/quest/debug/capturadora-quest-debug.apk out/Capturadora4K-Quest.apk
           cd out
           git init -q -b apk
           git config user.name "github-actions"
           git config user.email "actions@github.com"
-          git add QuestNitidez.apk Capturadora4K.apk
+          git add QuestNitidez.apk Capturadora4K.apk Capturadora4K-Quest.apk
           git commit -qm "APK compilado"
           git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}" apk
 

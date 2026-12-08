@@ -8,11 +8,15 @@
 
     <!-- Android 9+ exige el permiso de camara para abrir dispositivos de video USB -->
     <uses-permission android:name="android.permission.CAMERA" />
+    <!-- Meta Quest (Horizon OS): ademas de CAMERA exige este permiso para dispositivos de video
+         USB. Sin el, el sistema rechaza el permiso USB al instante y sin mostrar ningun aviso.
+         En celulares no existe y se ignora. -->
+    <uses-permission android:name="horizonos.permission.USB_CAMERA" />
     <!-- Audio HDMI que entrega la capturadora -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
 
     <application
-        android:label="Capturadora 4K"
+        android:label="${appLabel}"
         android:icon="@drawable/ic_launcher"
         android:allowBackup="false"
         android:hardwareAccelerated="true"

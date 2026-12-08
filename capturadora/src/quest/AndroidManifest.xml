@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Meta Quest: la app es una ventana 2D flotante (panel) dentro del visor. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <application>
+        <!-- En Horizon OS los paneles no giran: sin orientacion fija y con tamano 16:9 -->
+        <activity
+            android:name=".MainActivity"
+            tools:remove="android:screenOrientation">
+            <layout
+                android:defaultWidth="1280dp"
+                android:defaultHeight="720dp"
+                android:minWidth="640dp"
+                android:minHeight="360dp"
+                android:gravity="center" />
+        </activity>
+
+        <meta-data
+            android:name="com.oculus.supportedDevices"
+            android:value="quest2|questpro|quest3|quest3s" />
+    </application>
+</manifest>

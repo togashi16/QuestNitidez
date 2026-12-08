@@ -5,12 +5,16 @@ import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
 import android.app.PendingIntent
+import android.content.ActivityNotFoundException
 import android.content.BroadcastReceiver
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.content.pm.PermissionInfo
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.PixelFormat
@@ -20,6 +24,7 @@ import android.hardware.usb.UsbConstants
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbDeviceConnection
 import android.hardware.usb.UsbManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
@@ -28,6 +33,7 @@ import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.MediaStore
+import android.provider.Settings
 import android.util.Log
 import android.util.TypedValue
 import android.view.GestureDetector
@@ -43,6 +49,7 @@ import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import java.nio.ByteBuffer
@@ -89,6 +96,15 @@ class MainActivity : Activity(), SurfaceHolder.Callback, GlRenderer.Callbacks, A
     @Volatile private var started = false
     @Volatile private var permissionPending = false
 
+    // ---- Permisos (Meta Quest incluido)
+    /** Meta Quest: textos para el visor (version Quest o instalada en un Quest). */
+    private val quest = BuildConfig.QUEST || QuestSupport.isQuestDevice()
+    /** Horizon OS rechazo el USB sin aviso teniendo ya su permiso: pedir tambien el de camara. */
+    @Volatile private var cameraToo = false
+    @Volatile private var usbRequestAtMs = 0L
+    @Volatile private var lastUsbResult = "todavía no se pidió"
+    private var openSettingsIfDenied = false
+
     // Reconexion sin cortar la grabacion: al enchufar el cargador en un hub USB-C con carga,
     // muchos celulares reinician el USB un instante y la capturadora "se desconecta".
     @Volatile private var reconnecting = false
@@ -108,6 +124,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback, GlRenderer.Callbacks, A
     private lateinit var hintBox: View
     private lateinit var hintTitle: TextView
     private lateinit var hintBody: TextView
+    private lateinit var hintActions: LinearLayout
+    private var hintKey = ""
     private lateinit var recBadge: TextView
     private lateinit var recButton: TextView
     private lateinit var audioButton: TextView
@@ -204,9 +222,24 @@ class MainActivity : Activity(), SurfaceHolder.Callback, GlRenderer.Callbacks, A
     // Permisos y USB
     // =====================================================================
 
+    /** Permiso de Horizon OS para camaras USB; null si este sistema no lo tiene (celulares). */
+    private val usbCameraPermission: PermissionInfo? by lazy {
+        try {
+            packageManager.getPermissionInfo(QuestSupport.PERM_USB_CAMERA, 0)
+        } catch (_: PackageManager.NameNotFoundException) {
+            null
+        }
+    }
+
+    private val appName: String by lazy { applicationInfo.loadLabel(packageManager).toString() }
+
+    private fun granted(p: String) = checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED
+
+    /** Permisos sin los cuales el sistema rechaza el permiso USB de una capturadora. */
+    private fun videoPermissions() = QuestSupport.videoPermissions(usbCameraPermission != null, cameraToo)
+
     private fun ensurePermissionsThenConnect() {
-        val missing = arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)
-            .filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+        val missing = (videoPermissions() + Manifest.permission.RECORD_AUDIO).filter { !granted(it) }
         if (missing.isNotEmpty() && !askedPermissions) {
             askedPermissions = true
             requestPermissions(missing.toTypedArray(), REQ_PERMISSIONS)
@@ -215,9 +248,41 @@ class MainActivity : Activity(), SurfaceHolder.Callback, GlRenderer.Callbacks, A
         connect()
     }
 
+    /** Boton «Dar permiso»: vuelve a preguntar o, si ya no se puede, abre los ajustes de la app. */
+    private fun askVideoPermissions() {
+        val missing = videoPermissions().filter { !granted(it) }
+        if (missing.isEmpty()) {
+            connect()
+            return
+        }
+        openSettingsIfDenied = true
+        requestPermissions(missing.toTypedArray(), REQ_GRANT)
+    }
+
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == REQ_PERMISSIONS && started) connect()
+        if (requestCode == REQ_GRANT && openSettingsIfDenied) {
+            openSettingsIfDenied = false
+            // Rechazado y sin poder volver a preguntar: hay que activarlo en los ajustes
+            val blocked = permissions.indices.any { i ->
+                grantResults.getOrNull(i) != PackageManager.PERMISSION_GRANTED &&
+                    !shouldShowRequestPermissionRationale(permissions[i])
+            }
+            if (blocked) openAppSettings()
+        }
+        if ((requestCode == REQ_PERMISSIONS || requestCode == REQ_GRANT) && started) connect()
+    }
+
+    private fun openAppSettings() {
+        try {
+            startActivity(
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+            toast("Activa los permisos de cámara y vuelve a la app")
+        } catch (_: ActivityNotFoundException) {
+            toast("Abre Configuración → Apps → $appName → Permisos")
+        }
     }
 
     private val usbReceiver = object : BroadcastReceiver() {
@@ -233,7 +298,11 @@ class MainActivity : Activity(), SurfaceHolder.Callback, GlRenderer.Callbacks, A
                     permissionPending = false
                     val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false) ||
                         (dev != null && usb.hasPermission(dev))
-                    if (granted) connect() else showHint(TITLE_USB_DENIED, BODY_USB_DENIED)
+                    val ms = SystemClock.elapsedRealtime() - usbRequestAtMs
+                    val silent = !granted && QuestSupport.deniedWithoutDialog(ms)
+                    lastUsbResult = (if (granted) "concedido" else "rechazado") + " a los $ms ms" +
+                        if (silent) " (sin aviso: lo rechazó el sistema)" else ""
+                    if (granted) connect() else onUsbDenied(silent)
                 }
                 UsbManager.ACTION_USB_DEVICE_ATTACHED -> connect()
                 UsbManager.ACTION_USB_DEVICE_DETACHED -> {
@@ -260,7 +329,59 @@ class MainActivity : Activity(), SurfaceHolder.Callback, GlRenderer.Callbacks, A
         val intent = Intent(ACTION_USB_PERMISSION).setPackage(packageName)
         val flags = PendingIntent.FLAG_UPDATE_CURRENT or
             (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
-        usb.requestPermission(dev, PendingIntent.getBroadcast(this, 0, intent, flags))
+        usbRequestAtMs = SystemClock.elapsedRealtime()
+        lastUsbResult = "esperando respuesta…"
+        try {
+            // Un codigo por dispositivo: con el mismo codigo algunos sistemas no muestran el segundo aviso
+            usb.requestPermission(dev, PendingIntent.getBroadcast(this, dev.deviceName.hashCode(), intent, flags))
+        } catch (e: RuntimeException) {
+            Log.e(TAG, "requestPermission", e)
+            permissionPending = false
+            lastUsbResult = "no se pudo pedir: $e"
+            showHint(TITLE_USB_DENIED, "El sistema no dejó pedir el permiso: ${e.message}", diagnosticsAction())
+        }
+    }
+
+    private fun retryUsbPermission() {
+        permissionPending = false
+        connect()
+    }
+
+    private fun diagnosticsAction() = listOf<Pair<String, () -> Unit>>("Diagnóstico" to { showDiagnostics() })
+
+    private fun onUsbDenied(silent: Boolean) {
+        // Horizon OS lo rechazo sin aviso teniendo ya «Camara USB»: probar tambien con el de camara
+        if (silent && usbCameraPermission != null && !cameraToo && !granted(Manifest.permission.CAMERA)) {
+            cameraToo = true
+            showHint(
+                TITLE_CAMERA_PERMISSION,
+                BODY_CAMERA_TOO,
+                listOf<Pair<String, () -> Unit>>("Dar permiso" to { askVideoPermissions() }) + diagnosticsAction(),
+            )
+            requestPermissions(arrayOf(Manifest.permission.CAMERA), REQ_PERMISSIONS)
+            return
+        }
+        val body = when {
+            quest && silent -> BODY_USB_DENIED_QUEST_SILENT
+            quest -> BODY_USB_DENIED_QUEST
+            silent -> BODY_USB_DENIED_SILENT
+            else -> BODY_USB_DENIED
+        }
+        showHint(TITLE_USB_DENIED, body, listOf<Pair<String, () -> Unit>>("Pedir permiso otra vez" to { retryUsbPermission() }) + diagnosticsAction())
+    }
+
+    private fun showMissingPermission(missing: List<String>) {
+        val usbCamera = QuestSupport.PERM_USB_CAMERA in missing
+        var body = if (usbCamera) BODY_USB_CAMERA_PERMISSION else BODY_CAMERA_PERMISSION
+        if (usbCamera && usbCameraPermission?.protection != PermissionInfo.PROTECTION_DANGEROUS) {
+            body += "\n\nSi «Dar permiso» no muestra nada, con el visor conectado a una PC:\n" +
+                "adb shell pm grant $packageName ${QuestSupport.PERM_USB_CAMERA}"
+        }
+        showHint(
+            if (usbCamera) TITLE_USB_CAMERA_PERMISSION else TITLE_CAMERA_PERMISSION,
+            body,
+            listOf<Pair<String, () -> Unit>>("Dar permiso" to { askVideoPermissions() }) + diagnosticsAction(),
+        )
     }
 
     /**
@@ -295,15 +416,21 @@ class MainActivity : Activity(), SurfaceHolder.Callback, GlRenderer.Callbacks, A
             return
         }
         if (!usb.hasPermission(dev)) {
-            if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
-                showHint(TITLE_CAMERA_PERMISSION, BODY_CAMERA_PERMISSION)
+            val missing = videoPermissions().filter { !granted(it) }
+            if (missing.isNotEmpty()) {
+                showMissingPermission(missing)
                 return
             }
-            if (!permissionPending) {
+            val waited = SystemClock.elapsedRealtime() - usbRequestAtMs
+            if (!permissionPending || waited > QuestSupport.USB_REQUEST_TIMEOUT_MS) {
                 permissionPending = true
                 main.post { requestUsbPermission(dev) }
             }
-            showHint("Permiso USB", "Acepta el aviso de Android para usar la capturadora.")
+            showHint(
+                "Permiso USB",
+                if (quest) BODY_USB_ASK_QUEST else BODY_USB_ASK,
+                listOf<Pair<String, () -> Unit>>("No aparece el aviso" to { retryUsbPermission() }) + diagnosticsAction(),
+            )
             return
         }
         openBlocking(dev)
@@ -431,7 +558,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, GlRenderer.Callbacks, A
         showHint(
             "Reconectando la capturadora…",
             "La grabación sigue. Si no vuelve en ${RECONNECT_WAIT_MS / 1000} s se guarda el video.\n" +
-                "Si Android pregunta por la capturadora, acepta (marca «Usar siempre»).",
+                "Si el sistema pregunta por la capturadora, acepta (marca «Usar siempre»).",
         )
         connect()
     }
@@ -584,7 +711,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, GlRenderer.Callbacks, A
         root.addView(surfaceView, FrameLayout.LayoutParams(MATCH, MATCH))
         setupGestures()
 
-        // Mensaje central (sin video)
+        // Mensaje central (sin video). Con scroll: algunos avisos son largos.
         val hint = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
@@ -595,11 +722,19 @@ class MainActivity : Activity(), SurfaceHolder.Callback, GlRenderer.Callbacks, A
             gravity = Gravity.CENTER
             setPadding(0, dp(8), 0, dp(16))
         }
+        hintActions = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+        }
         hint.addView(hintTitle)
         hint.addView(hintBody)
-        hint.addView(pill("Cómo conectar la PS5", accent) { showHelp() })
-        hintBox = hint
-        root.addView(hint, FrameLayout.LayoutParams(MATCH, MATCH))
+        hint.addView(hintActions)
+        val hintScroll = ScrollView(this).apply {
+            isFillViewport = true
+            addView(hint, FrameLayout.LayoutParams(MATCH, WRAP))
+        }
+        hintBox = hintScroll
+        root.addView(hintScroll, FrameLayout.LayoutParams(MATCH, MATCH))
 
         // Barra superior
         val bar = LinearLayout(this).apply {
@@ -699,6 +834,13 @@ class MainActivity : Activity(), SurfaceHolder.Callback, GlRenderer.Callbacks, A
             gestures.onTouchEvent(ev)
             true
         }
+        // Joystick del control del Quest (o rueda del raton) sobre la imagen: zoom
+        surfaceView.setOnGenericMotionListener { _, ev ->
+            val v = if (ev.action == MotionEvent.ACTION_SCROLL) ev.getAxisValue(MotionEvent.AXIS_VSCROLL) else 0f
+            if (v == 0f || renderer.frameWidth <= 0) return@setOnGenericMotionListener false
+            zoomAround(renderer.zoom * (1f + 0.15f * v.coerceIn(-2f, 2f)), ev.x, ev.y)
+            true
+        }
     }
 
     private fun zoomAround(newZoom: Float, x: Float, y: Float) {
@@ -742,14 +884,40 @@ class MainActivity : Activity(), SurfaceHolder.Callback, GlRenderer.Callbacks, A
         if (!hintShown) main.postDelayed(hideControls, 5000)
     }
 
-    private fun showHint(title: String, body: String) {
+    /**
+     * Mensaje en el centro de la pantalla, con botones opcionales (ademas de la ayuda).
+     * Se puede llamar desde cualquier hilo.
+     */
+    private fun showHint(title: String, body: String, actions: List<Pair<String, () -> Unit>> = emptyList()) {
         main.post {
             hintShown = true
-            hintTitle.text = title
-            hintBody.text = body
+            val t = say(title)
+            val b = say(body)
+            // Solo se rehace si cambio: se llama cada medio segundo y no debe cortar un toque
+            val key = t + "\u0000" + b + "\u0000" + actions.joinToString { it.first }
+            if (key != hintKey) {
+                hintKey = key
+                hintTitle.text = t
+                hintBody.text = b
+                hintActions.removeAllViews()
+                for ((text, action) in actions) addHintButton(pill(text, accent, action))
+                addHintButton(pill(helpTitle(), if (actions.isEmpty()) accent else fg) { showHelp() })
+            }
             hintBox.visibility = View.VISIBLE
             setControlsVisible(true)
         }
+    }
+
+    private fun addHintButton(v: View) {
+        hintActions.addView(v, LinearLayout.LayoutParams(WRAP, WRAP).apply { setMargins(dp(6), dp(4), dp(6), dp(4)) })
+    }
+
+    private fun helpTitle() = if (quest) "Cómo conectar la PS5 al Quest" else "Cómo conectar la PS5"
+
+    /** Textos de la version de celular adaptados al visor. */
+    private fun say(s: String): String {
+        val t = s.replace("%APP%", appName)
+        return if (quest) t.replace("celulares", "visores").replace("celular", "visor") else t
     }
 
     private fun hideHint() {
@@ -760,7 +928,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, GlRenderer.Callbacks, A
     }
 
     private fun toast(msg: String) {
-        main.post { Toast.makeText(this, msg, Toast.LENGTH_LONG).show() }
+        main.post { Toast.makeText(this, say(msg), Toast.LENGTH_LONG).show() }
     }
 
     private fun updateRecordingUi(saving: Boolean) {
@@ -878,7 +1046,10 @@ class MainActivity : Activity(), SurfaceHolder.Callback, GlRenderer.Callbacks, A
         }
         if (s.thermal >= PowerManager.THERMAL_STATUS_SEVERE && !hotWarned) {
             hotWarned = true
-            toast("El celular está muy caliente: quítale la funda, baja el brillo o usa 1080p")
+            toast(
+                if (quest) "El visor está muy caliente: usa 1080p en «Modo» o déjalo enfriar"
+                else "El celular está muy caliente: quítale la funda, baja el brillo o usa 1080p",
+            )
         } else if (s.thermal < PowerManager.THERMAL_STATUS_MODERATE) {
             hotWarned = false
         }
@@ -888,8 +1059,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback, GlRenderer.Callbacks, A
         val s = power.state
         val head = if (s == null) "" else "Ahora: " + batteryText(s, long = true) + "\n\n"
         AlertDialog.Builder(this, dialogTheme)
-            .setTitle("Cargar el celular mientras transmites")
-            .setMessage(head + CHARGE_TEXT)
+            .setTitle(say("Cargar el celular mientras transmites"))
+            .setMessage(head + say(if (quest) CHARGE_TEXT_QUEST else CHARGE_TEXT))
             .setPositiveButton("Entendido", null)
             .show()
     }
@@ -947,8 +1118,9 @@ class MainActivity : Activity(), SurfaceHolder.Callback, GlRenderer.Callbacks, A
             "Calidad de grabación: " + qualityNames[prefs.recQuality],
             "Hilos para MJPEG: " + threadNames[prefs.decodeThreads.coerceIn(0, 6)],
             "Estadísticas: " + if (prefs.showStats) "visibles" else "ocultas",
-            "Cargar el celular mientras transmites",
-            "Ayuda: cómo conectar la PS5",
+            say("Cargar el celular mientras transmites"),
+            "Diagnóstico (si no se conecta)",
+            "Ayuda: " + helpTitle().replaceFirstChar { it.lowercase() },
         )
         AlertDialog.Builder(this, dialogTheme)
             .setTitle("Ajustes")
@@ -977,7 +1149,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback, GlRenderer.Callbacks, A
                         setControlsVisible(true)
                     }
                     6 -> showChargingHelp()
-                    7 -> showHelp()
+                    7 -> showDiagnostics()
+                    8 -> showHelp()
                 }
             }
             .show()
@@ -985,9 +1158,93 @@ class MainActivity : Activity(), SurfaceHolder.Callback, GlRenderer.Callbacks, A
 
     private fun showHelp() {
         AlertDialog.Builder(this, dialogTheme)
-            .setTitle("Cómo conectar la PS5")
-            .setMessage(HELP_TEXT)
+            .setTitle(helpTitle())
+            .setMessage(say(if (quest) HELP_TEXT_QUEST else HELP_TEXT))
             .setPositiveButton("Entendido", null)
+            .show()
+    }
+
+    /** Todo lo necesario para saber por que no se conecta la capturadora. */
+    private fun diagnosticsText(): String {
+        val sb = StringBuilder()
+        val version = try {
+            packageManager.getPackageInfo(packageName, 0).versionName
+        } catch (_: PackageManager.NameNotFoundException) {
+            "?"
+        }
+        sb.append("App: ").append(appName).append(' ').append(version)
+            .append(" · ").append(packageName).append('\n')
+        sb.append("Equipo: ").append(Build.MANUFACTURER).append(' ').append(Build.MODEL)
+            .append(" · Android ").append(Build.VERSION.RELEASE).append(" (API ").append(Build.VERSION.SDK_INT).append(")\n")
+        sb.append("Sistema: ").append(Build.DISPLAY).append('\n')
+        sb.append("Meta Quest: ").append(if (quest) "sí" else "no").append("\n\n")
+
+        sb.append("Permisos\n")
+        fun perm(name: String, p: String, extra: String = "") {
+            sb.append(if (granted(p)) "  ✓ " else "  ✗ ").append(name).append(extra).append('\n')
+        }
+        val usbCam = usbCameraPermission
+        if (usbCam != null) {
+            val how = when (usbCam.protection) {
+                PermissionInfo.PROTECTION_DANGEROUS -> "se pide con un aviso"
+                PermissionInfo.PROTECTION_NORMAL -> "automático"
+                PermissionInfo.PROTECTION_SIGNATURE -> "solo apps del sistema"
+                else -> "nivel " + usbCam.protection
+            }
+            perm("Cámara USB (Horizon OS)", QuestSupport.PERM_USB_CAMERA, " · $how")
+        } else {
+            sb.append("  · Cámara USB (Horizon OS): este sistema no la tiene\n")
+        }
+        perm("Cámara", Manifest.permission.CAMERA, if (cameraToo) " · necesaria aquí" else "")
+        perm("Micrófono (audio de la capturadora)", Manifest.permission.RECORD_AUDIO)
+        sb.append("  Último permiso USB: ").append(lastUsbResult).append("\n\n")
+
+        sb.append("Dispositivos USB\n")
+        val devs = try {
+            usb.deviceList.values.toList()
+        } catch (e: RuntimeException) {
+            sb.append("  no se pudieron leer: ").append(e).append('\n')
+            emptyList()
+        }
+        if (devs.isEmpty()) sb.append("  ninguno (revisa el cable, el adaptador o el hub)\n")
+        for (d in devs) {
+            val classes = (0 until d.interfaceCount).map { d.getInterface(it).interfaceClass }.distinct()
+            sb.append(String.format(Locale.US, "  %04X:%04X ", d.vendorId, d.productId))
+                .append(d.productName ?: d.deviceName).append('\n')
+            sb.append("    ").append(classes.joinToString { QuestSupport.usbClassName(it) })
+                .append(" · permiso USB: ").append(if (usb.hasPermission(d)) "sí" else "no").append('\n')
+        }
+        if (devs.isNotEmpty() && findCaptureDevice() == null) {
+            sb.append("  Ninguno es de video (UVC): la capturadora no se reconoce como cámara USB\n")
+        }
+        sb.append('\n')
+        val dev = device
+        sb.append("Capturadora abierta: ").append(dev?.productName ?: if (dev != null) "sí" else "no").append('\n')
+        currentMode?.let { sb.append("Modo: ").append(it.label()).append(" · ").append(speedLabel(usbSpeed)).append('\n') }
+        sb.append("Audio de la capturadora: ").append(if (audio.active) "llega" else "no llega").append('\n')
+        if (usbCam != null && !granted(QuestSupport.PERM_USB_CAMERA)) {
+            sb.append("\nPara darlo desde una PC (adb):\nadb shell pm grant ").append(packageName)
+                .append(' ').append(QuestSupport.PERM_USB_CAMERA).append('\n')
+        }
+        return sb.toString()
+    }
+
+    internal fun showDiagnostics() {
+        val text = diagnosticsText()
+        AlertDialog.Builder(this, dialogTheme)
+            .setTitle("Diagnóstico")
+            .setMessage(text)
+            .setPositiveButton("Cerrar", null)
+            .setNeutralButton("Copiar") { _, _ ->
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("Diagnóstico", text))
+                toast("Diagnóstico copiado")
+            }
+            .setNegativeButton("Reintentar") { _, _ ->
+                askedPermissions = false
+                permissionPending = false
+                ensurePermissionsThenConnect()
+            }
             .show()
     }
 
@@ -1039,7 +1296,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, GlRenderer.Callbacks, A
 
         // Estado
         statusText.text = if (dev == null) {
-            "Capturadora 4K"
+            appName
         } else {
             val name = dev.productName ?: "Capturadora USB"
             val line2 = mode?.let { (if (autoMode) "Auto · " else "") + it.label() } ?: "Sin video"
@@ -1110,8 +1367,9 @@ class MainActivity : Activity(), SurfaceHolder.Callback, GlRenderer.Callbacks, A
 
     companion object {
         private const val TAG = "Capturadora"
-        private const val ACTION_USB_PERMISSION = "com.gaby.capturadora.USB_PERMISSION"
+        internal const val ACTION_USB_PERMISSION = "com.gaby.capturadora.USB_PERMISSION"
         private const val REQ_PERMISSIONS = 1
+        internal const val REQ_GRANT = 2
         private const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
         private const val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
 
@@ -1137,17 +1395,81 @@ class MainActivity : Activity(), SurfaceHolder.Callback, GlRenderer.Callbacks, A
         private const val TITLE_NO_DEVICE = "Conecta tu capturadora"
         private const val BODY_NO_DEVICE =
             "PS5 → HDMI → capturadora USB → celular (USB-C).\nLa app se abre sola al conectarla."
+        private const val BODY_USB_ASK =
+            "Acepta el aviso del sistema para usar la capturadora (marca «Usar siempre»)."
+        private const val BODY_USB_ASK_QUEST =
+            "Acepta el aviso del visor para usar la capturadora (marca «Usar siempre»).\n" +
+                "El aviso puede abrirse en otra ventana: búscalo frente a ti."
         private const val TITLE_USB_DENIED = "Permiso USB rechazado"
-        private const val BODY_USB_DENIED = "Desconecta y vuelve a conectar la capturadora y acepta el aviso."
+        private const val BODY_USB_DENIED =
+            "Toca «Pedir permiso otra vez» y acepta el aviso (marca «Usar siempre»).\n" +
+                "También puedes desconectar y volver a conectar la capturadora."
+        private const val BODY_USB_DENIED_SILENT =
+            "El sistema lo rechazó sin mostrar ningún aviso.\n" +
+                "• Cierra otras apps que usen la capturadora.\n" +
+                "• Desconéctala y vuelve a conectarla; si pregunta qué app abrir, elige «%APP%» y marca «Usar siempre».\n" +
+                "• «Diagnóstico» muestra qué permiso falta."
+        private const val BODY_USB_DENIED_QUEST =
+            "Toca «Pedir permiso otra vez» y elige «Permitir» en el aviso del visor (marca «Usar siempre»)."
+        private const val BODY_USB_DENIED_QUEST_SILENT =
+            "El visor lo rechazó sin mostrar ningún aviso.\n" +
+                "• Cierra Meta Quest HDMI Link (solo una app a la vez puede usar la capturadora).\n" +
+                "• Desconecta y vuelve a conectar la capturadora; si el visor pregunta qué app abrir, " +
+                "elige «%APP%» y marca «Usar siempre».\n" +
+                "• Revisa Configuración → Apps → %APP% → Permisos: activa «Cámara USB».\n" +
+                "• «Diagnóstico» muestra qué permiso falta."
         private const val TITLE_CAMERA_PERMISSION = "Falta el permiso de cámara"
         private const val BODY_CAMERA_PERMISSION =
-            "Android solo deja abrir capturadoras USB a apps con permiso de cámara.\n" +
-                "Actívalo en Ajustes → Apps → Capturadora 4K → Permisos."
+            "El sistema solo deja abrir capturadoras USB a apps con permiso de cámara.\n" +
+                "Toca «Dar permiso» o actívalo en Ajustes → Apps → %APP% → Permisos."
+        private const val BODY_CAMERA_TOO =
+            "El sistema rechazó la capturadora: además de «Cámara USB» pide el permiso de cámara.\n" +
+                "Acéptalo en el aviso o toca «Dar permiso»."
+        private const val TITLE_USB_CAMERA_PERMISSION = "Falta el permiso «Cámara USB»"
+        private const val BODY_USB_CAMERA_PERMISSION =
+            "El Quest solo deja usar capturadoras a apps con este permiso: sin él sale «Permiso USB rechazado».\n" +
+                "Toca «Dar permiso» y acepta. Si no aparece el aviso: Configuración → Apps → %APP% → " +
+                "Permisos → activa «Cámara USB»."
         private const val TITLE_NO_SIGNAL = "Conectada, pero no llega imagen"
         private const val BODY_NO_SIGNAL =
             "• En la PS5 desactiva HDCP: Ajustes → Sistema → HDMI → Habilitar HDCP.\n" +
                 "• Revisa que el HDMI vaya a la entrada (IN) de la capturadora.\n" +
                 "• Prueba otro modo en «Modo»."
+
+        private const val CHARGE_TEXT_QUEST =
+            "El USB-C del visor lo ocupa la capturadora (además el visor le da energía), así que por " +
+                "ese mismo puerto no puede cargar. Ninguna app puede cambiar eso: hace falta un adaptador.\n\n" +
+                "1. Consigue un hub USB-C con carga «PD» (Power Delivery, dice «PD IN») que tenga un puerto " +
+                "USB 3 de datos (USB-A azul o USB-C).\n\n" +
+                "2. Conecta: cargador → puerto PD del hub · capturadora → puerto USB 3 del hub · hub → visor.\n\n" +
+                "3. Mejor enchufa el cargador al hub antes de conectar el hub al visor. Si el USB se reinicia, " +
+                "la app se reconecta sola y la grabación sigue en el mismo video.\n\n" +
+                "4. Usa el cargador del Quest o uno más potente. Aquí arriba ves si la batería sube o baja (%/h).\n\n" +
+                "5. Si el visor pregunta qué app abrir, elige «%APP%» y marca «Usar siempre».\n\n" +
+                "Notas: no todos los hubs funcionan bien con el Quest; si la capturadora se desconecta seguido, " +
+                "prueba otro. Si te quitas el visor y se suspende, la app guarda la grabación y vuelve a " +
+                "conectar la capturadora cuando te lo pones."
+
+        private const val HELP_TEXT_QUEST =
+            "1. En la PS5: Ajustes → Sistema → HDMI → desactiva «Habilitar HDCP». " +
+                "Con HDCP activo la capturadora recibe la imagen en negro.\n\n" +
+                "2. Conexión: PS5 (HDMI OUT) → entrada HDMI IN de la capturadora → cable USB-C (USB 3) → " +
+                "puerto USB-C del Quest.\n\n" +
+                "3. Permisos: la primera vez el visor pide «Cámara USB» (sin él sale «Permiso USB rechazado») " +
+                "y el micrófono (para el audio de la capturadora): acepta los dos. Después pide usar la " +
+                "capturadora: acepta y marca «Usar siempre». Si algo falla: Ajustes → Diagnóstico.\n\n" +
+                "4. Cierra «Meta Quest HDMI Link» antes de abrir esta app: solo una app a la vez puede usar " +
+                "la capturadora.\n\n" +
+                "5. 4K a 60 fps: la capturadora debe entregar 3840×2160 a 60 fps por USB 3 y el cable debe " +
+                "ser USB 3 (el cable Link sirve). Las capturadoras USB 2.0 llegan a 1080p 60 fps o 4K 30 fps. " +
+                "En «Modo» ves todo lo que ofrece la tuya.\n\n" +
+                "6. Si la PS5 envía HDR los colores se ven lavados: Ajustes → Pantalla y video → " +
+                "Salida de video → HDR: desactivado.\n\n" +
+                "7. La imagen se recibe a la resolución completa aunque la ventana sea más chica. Fotos y " +
+                "videos se guardan a resolución completa en el visor (Imágenes/Capturadora y " +
+                "Películas/Capturadora): conecta el Quest a la PC para copiarlos.\n\n" +
+                "8. Controles: apunta y aprieta el gatillo para tocar. Joystick arriba/abajo sobre la imagen: " +
+                "zoom; doble clic: pixeles 1:1; arrastra para moverte. Agranda la ventana desde sus esquinas."
 
         private const val HELP_TEXT =
             "1. En la PS5: Ajustes → Sistema → HDMI → desactiva «Habilitar HDCP». " +

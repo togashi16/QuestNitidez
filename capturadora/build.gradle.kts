@@ -12,8 +12,8 @@ android {
         applicationId = "com.gaby.capturadora"
         minSdk = 29
         targetSdk = 34
-        versionCode = 3
-        versionName = "1.2"
+        versionCode = 4
+        versionName = "1.3"
 
         ndk {
             // 4K60 necesita un celular de 64 bits; armeabi-v7a queda para equipos viejos (1080p).
@@ -33,6 +33,30 @@ android {
         }
     }
 
+    // Dos versiones del mismo codigo:
+    //  - phone: celulares y tablets Android.
+    //  - quest: Meta Quest (Horizon OS). Ventana flotante 16:9, textos para el visor y se
+    //    instala junto a la de celular sin reemplazarla.
+    flavorDimensions += "device"
+    productFlavors {
+        create("phone") {
+            dimension = "device"
+            buildConfigField("boolean", "QUEST", "false")
+            manifestPlaceholders["appLabel"] = "Capturadora 4K"
+        }
+        create("quest") {
+            dimension = "device"
+            applicationIdSuffix = ".quest"
+            versionNameSuffix = "-quest"
+            buildConfigField("boolean", "QUEST", "true")
+            manifestPlaceholders["appLabel"] = "Capturadora 4K Quest"
+        }
+    }
+
+    buildFeatures {
+        buildConfig = true
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
@@ -48,7 +72,7 @@ android {
         jvmTarget = "17"
     }
 
-    // Prueba de arranque con Robolectric: gradle :capturadora:testDebugUnitTest
+    // Pruebas con Robolectric: gradle :capturadora:testPhoneDebugUnitTest :capturadora:testQuestDebugUnitTest
     testOptions {
         unitTests {
             isIncludeAndroidResources = true

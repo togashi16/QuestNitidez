@@ -33,8 +33,9 @@ usando una **capturadora HDMI → USB** (tipo UVC, las que funcionan sin drivers
 - Formatos: MJPEG (decodificado en varios hilos con libjpeg-turbo + NEON), YUY2, UYVY, NV12, NV21, I420.
 
 ## Obtener el APK
-Pestaña **Actions** → último "Compilar APK" → descarga **Capturadora4K-apk** (dentro está `capturadora-debug.apk`).
-En la rama `apk` también queda como `Capturadora4K.apk`.
+Pestaña **Actions** → último "Compilar APK" → descarga **Capturadora4K-apk** (dentro está `capturadora-phone-debug.apk`).
+Para Meta Quest descarga **Capturadora4K-Quest-apk** (`capturadora-quest-debug.apk`, ver abajo).
+En la rama `apk` también quedan como `Capturadora4K.apk` y `Capturadora4K-Quest.apk`.
 
 ## Conectar la PS5
 1. PS5: **Ajustes → Sistema → HDMI → desactiva «Habilitar HDCP»** (si no, la imagen sale negra).
@@ -57,6 +58,29 @@ cargador → puerto PD del hub · capturadora → USB 3 del hub · hub → celul
 - Si al enchufar el cargador el celular reinicia el USB, la app se reconecta sola y **la grabación
   sigue en el mismo video** (espera hasta 30 s).
 - Si la batería llega al 5 % sin cargar, la grabación se guarda para que no se pierda.
+
+## Versión para Meta Quest
+El mismo código compila dos versiones (*product flavors*): `phone` y `quest`. La de Quest se llama
+**Capturadora 4K Quest**, se instala junto a la del celular y se abre como ventana flotante 16:9.
+
+Por qué la del celular decía **«Permiso USB rechazado»** en el Quest: Horizon OS, además del permiso de
+cámara de Android, exige su propio permiso **`horizonos.permission.USB_CAMERA`** («Cámara USB») para
+cualquier capturadora. Si la app no lo tiene, el sistema rechaza el permiso USB al instante y sin mostrar
+aviso. Ahora la app lo declara y lo pide (las dos versiones), y si aun así el sistema rechaza sin aviso,
+también pide el de cámara y lo vuelve a intentar.
+
+1. Instala `capturadora-quest-debug.apk` con SideQuest o `adb install` (modo desarrollador activado).
+   Aparece en la Biblioteca → **Orígenes desconocidos**.
+2. **Cierra Meta Quest HDMI Link**: solo una app a la vez puede usar la capturadora.
+3. PS5 → HDMI IN de la capturadora → cable USB-C (USB 3) → Quest.
+4. Acepta «Cámara USB» y el micrófono (audio de la capturadora), y después el aviso de USB con «Usar siempre».
+5. Si algo falla: **Ajustes → Diagnóstico** muestra qué permiso falta, la respuesta del sistema y los
+   dispositivos USB conectados (se puede copiar). Plan B por cable desde una PC:
+   `adb shell pm grant com.gaby.capturadora.quest horizonos.permission.USB_CAMERA`
+
+En el Quest: gatillo = tocar, joystick arriba/abajo sobre la imagen = zoom, doble clic = píxeles 1:1.
+El Quest no tiene driver de video USB (las capturadoras no aparecen como cámaras), por eso la app
+lee la capturadora por USB directo con libusb/libuvc, igual que en el celular.
 
 ## Cómo funciona por dentro
 - `cpp/third_party`: libusb 1.0.30, libuvc 0.0.9 (con un pequeño ajuste para Android, ver
