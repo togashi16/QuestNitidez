@@ -49,6 +49,15 @@ En la rama `apk` también queda como `Capturadora4K.apk`.
 - Para grabar en 4K60 el codificador de video del celular debe soportarlo; si no, la app graba al
   máximo que soporte (4K30 o 1080p60) y lo indica.
 
+## Cargar el celular mientras transmites
+El USB-C del celular lo ocupa la capturadora, así que por ese puerto no puede cargar (ninguna app
+puede cambiarlo). Hace falta un **hub USB-C con carga PD** (Power Delivery) que tenga un puerto USB 3:
+cargador → puerto PD del hub · capturadora → USB 3 del hub · hub → celular.
+- El botón de la batería en la barra muestra si carga y a qué ritmo sube o baja (%/h), y abre la guía.
+- Si al enchufar el cargador el celular reinicia el USB, la app se reconecta sola y **la grabación
+  sigue en el mismo video** (espera hasta 30 s).
+- Si la batería llega al 5 % sin cargar, la grabación se guarda para que no se pierda.
+
 ## Cómo funciona por dentro
 - `cpp/third_party`: libusb 1.0.30, libuvc 0.0.9 (con un pequeño ajuste para Android, ver
   `CAPTURADORA_PATCHES.md`) y libjpeg-turbo 3.1.3.

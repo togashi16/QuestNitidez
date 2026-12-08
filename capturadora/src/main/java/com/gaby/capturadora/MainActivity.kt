@@ -25,6 +25,7 @@ import android.os.Bundle
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.MediaStore
 import android.util.Log
@@ -68,6 +69,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, GlRenderer.Callbacks, A
     private lateinit var prefs: Prefs
     private lateinit var renderer: GlRenderer
     private lateinit var audio: AudioEngine
+    private lateinit var power: PowerMonitor
     private val main = Handler(Looper.getMainLooper())
     private val io = Executors.newSingleThreadExecutor()     // USB y grabacion, en orden
     private val saver = Executors.newSingleThreadExecutor()  // guardar capturas de imagen
@@ -86,6 +88,16 @@ class MainActivity : Activity(), SurfaceHolder.Callback, GlRenderer.Callbacks, A
     @Volatile private var modeStartMs = 0L
     @Volatile private var started = false
     @Volatile private var permissionPending = false
+
+    // Reconexion sin cortar la grabacion: al enchufar el cargador en un hub USB-C con carga,
+    // muchos celulares reinician el USB un instante y la capturadora "se desconecta".
+    @Volatile private var reconnecting = false
+    private val reconnectTimeout = Runnable { runIo { giveUpReconnectBlocking() } }
+
+    // Avisos de bateria (hilo principal)
+    private var lastCharging: Boolean? = null
+    private var lowBatteryWarned = false
+    private var hotWarned = false
     private var askedPermissions = false
 
     // ---- Vistas
@@ -99,6 +111,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, GlRenderer.Callbacks, A
     private lateinit var recBadge: TextView
     private lateinit var recButton: TextView
     private lateinit var audioButton: TextView
+    private lateinit var batteryButton: TextView
     private var viewW = 0
     private var viewH = 0
     private var hintShown = true
@@ -123,6 +136,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, GlRenderer.Callbacks, A
         prefs = Prefs(this)
         // Antes de construir la interfaz: los botones leen el estado del audio y del video.
         audio = AudioEngine(this, this).apply { monitorEnabled = prefs.monitorAudio }
+        power = PowerMonitor(this) { onPowerChanged(it) }
         renderer = GlRenderer(this).apply {
             scaleMode = prefs.scaleMode
             colorRange = prefs.colorRange
@@ -152,6 +166,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, GlRenderer.Callbacks, A
         super.onStart()
         started = true
         enterImmersive()
+        power.start()
         main.post(statsTick)
         ensurePermissionsThenConnect()
     }
@@ -159,6 +174,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback, GlRenderer.Callbacks, A
     override fun onStop() {
         started = false
         main.removeCallbacks(statsTick)
+        main.removeCallbacks(reconnectTimeout)
+        power.stop()
         runIo { disconnectBlocking() }
         super.onStop()
     }
@@ -222,8 +239,12 @@ class MainActivity : Activity(), SurfaceHolder.Callback, GlRenderer.Callbacks, A
                 UsbManager.ACTION_USB_DEVICE_DETACHED -> {
                     if (dev != null && dev.deviceName == device?.deviceName) {
                         runIo {
-                            disconnectBlocking()
-                            showHint(TITLE_NO_DEVICE, BODY_NO_DEVICE)
+                            if (recorder != null && started) {
+                                suspendForReconnectBlocking()
+                            } else {
+                                disconnectBlocking()
+                                showHint(TITLE_NO_DEVICE, BODY_NO_DEVICE)
+                            }
                         }
                     }
                 }
@@ -270,7 +291,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, GlRenderer.Callbacks, A
         if (handle != 0L || !started) return
         val dev = findCaptureDevice()
         if (dev == null) {
-            showHint(TITLE_NO_DEVICE, BODY_NO_DEVICE)
+            if (!reconnecting) showHint(TITLE_NO_DEVICE, BODY_NO_DEVICE)
             return
         }
         if (!usb.hasPermission(dev)) {
@@ -319,8 +340,19 @@ class MainActivity : Activity(), SurfaceHolder.Callback, GlRenderer.Callbacks, A
         }
         val saved = prefs.savedModeKey(dev)?.let { k -> usable.firstOrNull { it.key() == k } }
         autoMode = saved == null
-        startModeBlocking(saved ?: CaptureMode.best(list)!!)
+        val resuming = reconnecting && recorder != null
+        startModeBlocking(saved ?: CaptureMode.best(list)!!, keepRecording = resuming)
+        if (resuming) {
+            reconnecting = false
+            main.removeCallbacks(reconnectTimeout)
+            if (currentMode != null) {
+                toast("Capturadora reconectada: la grabación sigue")
+            } else {
+                stopRecordingBlocking()
+            }
+        }
         audio.start(dev.productName)
+        recorder?.let { if (it.hasAudio) audio.recorder = it }
     }
 
     private fun decodeThreadsFor(m: CaptureMode): Int {
@@ -331,10 +363,10 @@ class MainActivity : Activity(), SurfaceHolder.Callback, GlRenderer.Callbacks, A
     }
 
     /** Arranca (o cambia) el modo de video. Si falla prueba modos mas livianos. */
-    private fun startModeBlocking(mode: CaptureMode) {
+    private fun startModeBlocking(mode: CaptureMode, keepRecording: Boolean = false) {
         val h = handle
         if (h == 0L) return
-        stopRecordingBlocking()
+        if (!keepRecording) stopRecordingBlocking()
         renderer.setSource(0)
         NativeCapture.nativeStop(h)
         currentMode = null
@@ -358,7 +390,15 @@ class MainActivity : Activity(), SurfaceHolder.Callback, GlRenderer.Callbacks, A
     }
 
     private fun disconnectBlocking() {
+        reconnecting = false
+        main.removeCallbacks(reconnectTimeout)
         stopRecordingBlocking()
+        releaseDeviceBlocking()
+    }
+
+    /** Suelta la capturadora (sin tocar la grabacion). */
+    private fun releaseDeviceBlocking() {
+        audio.recorder = null
         audio.stop()
         renderer.setSource(0)
         val h = handle
@@ -376,6 +416,33 @@ class MainActivity : Activity(), SurfaceHolder.Callback, GlRenderer.Callbacks, A
         currentMode = null
         modes = emptyList()
         usbSpeed = 0
+    }
+
+    /**
+     * La capturadora desaparecio mientras se grababa (por ejemplo al enchufar el cargador
+     * en el hub). La grabacion queda abierta hasta [RECONNECT_WAIT_MS]: si vuelve, sigue en
+     * el mismo archivo (con un salto en el tiempo); si no, se guarda.
+     */
+    private fun suspendForReconnectBlocking() {
+        releaseDeviceBlocking()
+        reconnecting = true
+        main.removeCallbacks(reconnectTimeout)
+        main.postDelayed(reconnectTimeout, RECONNECT_WAIT_MS)
+        showHint(
+            "Reconectando la capturadora…",
+            "La grabación sigue. Si no vuelve en ${RECONNECT_WAIT_MS / 1000} s se guarda el video.\n" +
+                "Si Android pregunta por la capturadora, acepta (marca «Usar siempre»).",
+        )
+        connect()
+    }
+
+    private fun giveUpReconnectBlocking() {
+        if (!reconnecting) return
+        reconnecting = false
+        if (device == null) {
+            stopRecordingBlocking()
+            showHint(TITLE_NO_DEVICE, BODY_NO_DEVICE)
+        }
     }
 
     // =====================================================================
@@ -423,6 +490,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback, GlRenderer.Callbacks, A
 
     private fun stopRecordingBlocking() {
         val rec = recorder ?: return
+        reconnecting = false
+        main.removeCallbacks(reconnectTimeout)
         recorder = null
         audio.recorder = null
         renderer.setEncoder(null, 0, 0, 0)
@@ -553,6 +622,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback, GlRenderer.Callbacks, A
         addButton(recButton)
         audioButton = pill("Audio") { toggleAudio() }
         addButton(audioButton)
+        batteryButton = pill("🔋") { showChargingHelp() }
+        addButton(batteryButton)
         addButton(pill("Ajustes") { showSettings() })
         controls = bar
         root.addView(bar, FrameLayout.LayoutParams(MATCH, WRAP, Gravity.TOP))
@@ -753,6 +824,76 @@ class MainActivity : Activity(), SurfaceHolder.Callback, GlRenderer.Callbacks, A
         }
     }
 
+    // ---- Bateria
+
+    private fun batteryText(s: PowerMonitor.State, long: Boolean): String {
+        val sb = StringBuilder()
+        sb.append(if (s.charging) "⚡" else "🔋").append(' ').append(s.level).append(" %")
+        if (!long) return sb.toString()
+        sb.append(
+            when {
+                s.full -> " · llena"
+                s.charging -> " · cargando"
+                else -> " · sin cargar"
+            },
+        )
+        s.ratePerHour?.let { r -> sb.append(String.format(Locale.US, " · %+.0f %%/h", r)) }
+        PowerMonitor.hoursLeft(s.level, s.ratePerHour)?.let { h ->
+            sb.append(String.format(Locale.US, " (≈ %.1f h)", h))
+        }
+        if (s.tempC > 0f) sb.append(String.format(Locale.US, " · %.0f °C", s.tempC))
+        return sb.toString()
+    }
+
+    private fun updateBatteryButton(s: PowerMonitor.State?) {
+        if (s == null) return
+        batteryButton.text = batteryText(s, long = false)
+        batteryButton.setTextColor(
+            when {
+                s.charging -> Color.parseColor("#69F0AE")
+                s.level <= 20 -> red
+                else -> fg
+            },
+        )
+    }
+
+    /** Llamado en el hilo principal cuando cambia la bateria o la temperatura. */
+    private fun onPowerChanged(s: PowerMonitor.State) {
+        updateBatteryButton(s)
+        val capturing = device != null || reconnecting
+        val prev = lastCharging
+        lastCharging = s.charging
+        if (s.charging) lowBatteryWarned = false
+        if (!capturing) return
+
+        if (prev != null && prev != s.charging) {
+            toast(if (s.charging) "⚡ Cargando mientras transmites" else "El celular dejó de cargar")
+        }
+        if (!s.charging && s.level <= 5 && recorder != null) {
+            toast("Batería al ${s.level} %: se guardó el video para no perderlo. Conecta el cargador al hub.")
+            runIo { stopRecordingBlocking() }
+        } else if (!s.charging && s.level <= 20 && !lowBatteryWarned) {
+            lowBatteryWarned = true
+            toast("Batería al ${s.level} % y sin cargar: usa un hub USB-C con carga (botón de la batería)")
+        }
+        if (s.thermal >= PowerManager.THERMAL_STATUS_SEVERE && !hotWarned) {
+            hotWarned = true
+            toast("El celular está muy caliente: quítale la funda, baja el brillo o usa 1080p")
+        } else if (s.thermal < PowerManager.THERMAL_STATUS_MODERATE) {
+            hotWarned = false
+        }
+    }
+
+    private fun showChargingHelp() {
+        val s = power.state
+        val head = if (s == null) "" else "Ahora: " + batteryText(s, long = true) + "\n\n"
+        AlertDialog.Builder(this, dialogTheme)
+            .setTitle("Cargar el celular mientras transmites")
+            .setMessage(head + CHARGE_TEXT)
+            .setPositiveButton("Entendido", null)
+            .show()
+    }
+
     // ---- Dialogos
 
     private val dialogTheme = android.R.style.Theme_DeviceDefault_Dialog_Alert
@@ -806,6 +947,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, GlRenderer.Callbacks, A
             "Calidad de grabación: " + qualityNames[prefs.recQuality],
             "Hilos para MJPEG: " + threadNames[prefs.decodeThreads.coerceIn(0, 6)],
             "Estadísticas: " + if (prefs.showStats) "visibles" else "ocultas",
+            "Cargar el celular mientras transmites",
             "Ayuda: cómo conectar la PS5",
         )
         AlertDialog.Builder(this, dialogTheme)
@@ -834,7 +976,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback, GlRenderer.Callbacks, A
                         prefs.showStats = !prefs.showStats
                         setControlsVisible(true)
                     }
-                    6 -> showHelp()
+                    6 -> showChargingHelp()
+                    7 -> showHelp()
                 }
             }
             .show()
@@ -926,6 +1069,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, GlRenderer.Callbacks, A
             }
             sb.append(String.format(Locale.US, "Pantalla  %5.1f fps  %s → %d×%d\n", drawFps, sizeNow, viewW, viewH))
             sb.append(String.format(Locale.US, "Descartes %5.1f/s  errores %d", dropFps, stats[3]))
+            power.state?.let { sb.append("\nBatería   ").append(batteryText(it, long = true)) }
             statsText.text = sb.toString()
         } else if (prefs.showStats) {
             statsText.text = "Sin video"
@@ -934,7 +1078,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback, GlRenderer.Callbacks, A
         // Tiempo de grabacion
         if (recorder != null) {
             val s = (SystemClock.elapsedRealtime() - recordStartMs) / 1000
-            recBadge.text = String.format(Locale.US, "● REC %02d:%02d", s / 60, s % 60)
+            recBadge.text = String.format(Locale.US, "● REC %02d:%02d", s / 60, s % 60) +
+                if (reconnecting) " · reconectando" else ""
         }
     }
 
@@ -970,6 +1115,25 @@ class MainActivity : Activity(), SurfaceHolder.Callback, GlRenderer.Callbacks, A
         private const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
         private const val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
 
+        private const val RECONNECT_WAIT_MS = 30_000L
+
+        private const val CHARGE_TEXT =
+            "El USB-C del celular lo ocupa la capturadora (además el celular le da energía), así que por " +
+                "ese mismo puerto no puede cargar. Ninguna app puede cambiar eso: hace falta un adaptador.\n\n" +
+                "1. Consigue un hub USB-C con carga «PD» (Power Delivery, dice «PD IN» o «PD 60W/100W») que " +
+                "tenga un puerto USB 3 (USB-A azul o USB-C de datos). Algunas capturadoras traen su propia " +
+                "entrada de carga USB-C PD: también sirve.\n\n" +
+                "2. Conecta: cargador → puerto PD del hub · capturadora → puerto USB 3 del hub · hub → celular.\n\n" +
+                "3. Mejor enchufa el cargador al hub antes de conectar el hub al celular. Si lo enchufas " +
+                "después, muchos celulares reinician el USB un segundo: la app se reconecta sola y la " +
+                "grabación sigue en el mismo video.\n\n" +
+                "4. Usa un cargador de 25 W o más. Con uno débil la batería igual puede bajar, aunque más lento: " +
+                "aquí arriba ves si sube o baja (%/h).\n\n" +
+                "5. Cuando Android pregunte «¿Abrir Capturadora 4K…?», marca «Usar siempre» para que la " +
+                "reconexión sea automática.\n\n" +
+                "Notas: con un hub USB 2.0 solo llegarás a 1080p. Si la batería llega al 5 % sin cargar, " +
+                "la app guarda la grabación para que no se pierda."
+
         private const val TITLE_NO_DEVICE = "Conecta tu capturadora"
         private const val BODY_NO_DEVICE =
             "PS5 → HDMI → capturadora USB → celular (USB-C).\nLa app se abre sola al conectarla."
@@ -999,6 +1163,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, GlRenderer.Callbacks, A
                 "pantalla del celular sea menor: se reduce solo para verla. Las fotos y los videos se " +
                 "guardan a resolución completa (si el codificador del celular soporta 4K). " +
                 "Doble toque o pellizco para ver los pixeles 1:1.\n\n" +
-                "6. Usa un cargador o un hub con carga si la sesión es larga: la capturadora consume batería."
+                "6. Para cargar el celular mientras transmites hace falta un hub USB-C con carga PD: " +
+                "toca el botón de la batería para ver cómo conectarlo."
     }
 }

@@ -63,6 +63,9 @@ class Recorder(
     private val muxLock = Any()
     private var videoTrack = -1
     private var audioTrack = -1
+
+    /** La grabacion tiene pista de audio. */
+    val hasAudio: Boolean get() = audioFormat != null
     private var muxerStarted = false
     private val pending = ArrayList<Pending>()
     private var pendingBytes = 0L

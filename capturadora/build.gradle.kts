@@ -12,8 +12,8 @@ android {
         applicationId = "com.gaby.capturadora"
         minSdk = 29
         targetSdk = 34
-        versionCode = 2
-        versionName = "1.1"
+        versionCode = 3
+        versionName = "1.2"
 
         ndk {
             // 4K60 necesita un celular de 64 bits; armeabi-v7a queda para equipos viejos (1080p).

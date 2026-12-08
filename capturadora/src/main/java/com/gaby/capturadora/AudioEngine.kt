@@ -50,17 +50,31 @@ class AudioEngine(context: Context, private val listener: Listener) {
         return inputs.firstOrNull()
     }
 
+    /**
+     * Empieza a leer el audio de la capturadora. Android registra el audio USB un poco
+     * despues que el video (sobre todo al reconectar), asi que se espera hasta 5 s a que aparezca.
+     */
     @Synchronized
-    fun start(productName: String?): Boolean {
-        if (running) return true
-        val device = findUsbInput(productName)
-        if (device == null) {
-            listener.onAudioState(false, "La capturadora no entrega audio por USB (o aun no aparece)")
-            return false
-        }
+    fun start(productName: String?) {
+        if (running) return
         running = true
-        thread = Thread({ loop(device) }, "AudioEngine").apply { start() }
-        return true
+        thread = Thread({
+            var device = findUsbInput(productName)
+            var waited = 0
+            while (device == null && running && waited < WAIT_FOR_DEVICE_MS) {
+                Thread.sleep(250)
+                waited += 250
+                device = findUsbInput(productName)
+            }
+            if (device == null) {
+                running = false
+                if (waited >= WAIT_FOR_DEVICE_MS) {
+                    listener.onAudioState(false, "La capturadora no entrega audio por USB (o aun no aparece)")
+                }
+                return@Thread
+            }
+            loop(device)
+        }, "AudioEngine").apply { start() }
     }
 
     @Synchronized
@@ -173,5 +187,6 @@ class AudioEngine(context: Context, private val listener: Listener) {
 
     private companion object {
         const val TAG = "AudioEngine"
+        const val WAIT_FOR_DEVICE_MS = 5000
     }
 }
