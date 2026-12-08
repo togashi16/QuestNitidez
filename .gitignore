@@ -6,3 +6,5 @@ local.properties
 *.iml
 .idea/
 captures/
+node_modules/
+pc/dist/

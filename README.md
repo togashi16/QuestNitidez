@@ -57,3 +57,43 @@ En la rama `apk` también queda como `Capturadora4K.apk`.
 - `GlRenderer.kt`: OpenGL ES 3. Convierte YUV→RGB en la GPU a resolución completa, lo dibuja en pantalla
   y en la superficie del codificador de video.
 - `Recorder.kt` / `AudioEngine.kt`: MediaCodec + MediaMuxer, audio USB con AudioRecord.
+
+---
+
+# Capturadora 4K para PC (carpeta `pc/`)
+
+La misma app para **Windows 10/11**: muestra y graba la señal HDMI de la PS5 desde una capturadora USB,
+**hasta 3840×2160 a 60 fps aunque tu monitor o la ventana sean más chicos**.
+
+- La imagen llega a resolución completa y se reduce solo para verla, con un filtro de calidad en la GPU.
+- **Grabar** (F9) guarda MP4 H.264 a resolución completa con el audio HDMI, usando el codificador de tu
+  tarjeta (NVIDIA, AMD o Intel), en *Videos\Capturadora*.
+- **Foto** (F8) guarda PNG a resolución completa en *Imágenes\Capturadora*.
+- El sonido del juego sale por la PC. Pantalla completa con F11 o doble clic. Con la rueda del mouse
+  haces zoom y con Z ves los píxeles 1:1.
+- Detecta sola la capturadora, la reconecta si se desconecta y avisa si llega imagen negra (HDCP).
+
+## Obtener el programa
+Pestaña **Actions** → último "Compilar APK" → descarga **Capturadora4K-PC**. Trae dos archivos:
+- `Capturadora4K-Instalador-1.0.0.exe`: lo instala con acceso directo.
+- `Capturadora4K-Portable-1.0.0.exe`: se abre sin instalar.
+
+No está firmado: si Windows muestra «Windows protegió tu PC», pulsa **Más información → Ejecutar de todas formas**.
+
+## Lo que hace falta para 4K 60 fps
+- Una capturadora que **entregue** 3840×2160 a 60 fps por USB, conectada a un puerto **USB 3** de la PC.
+- Para grabar en 4K60: tarjeta NVIDIA GTX 10 o más nueva, AMD RX 400 o más nueva, o Intel de 6.ª generación o más nueva.
+- En la PS5: desactiva HDCP (Ajustes → Sistema → HDMI) y el HDR.
+- Si Windows no deja usar la capturadora: Configuración → Privacidad y seguridad → Cámara / Micrófono →
+  permite el acceso a las aplicaciones de escritorio.
+
+## Desarrollo
+Electron (Chromium): `getUserMedia` usa Media Foundation en Windows, WebGL2 dibuja la imagen y
+`MediaRecorder` graba con el codificador por hardware.
+```
+cd pc
+npm install
+npm start      # abrir la app
+npm test       # pruebas
+npm run dist   # instalador y portable para Windows (en Windows)
+```

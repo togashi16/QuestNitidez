@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Capturadora 4K</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<div id="stage">
+  <video id="video" autoplay muted playsinline disablepictureinpicture></video>
+  <canvas id="canvas"></canvas>
+</div>
+
+<div id="hint" class="hint">
+  <div id="hintTitle" class="hint-title">Capturadora 4K</div>
+  <div id="hintBody" class="hint-body"></div>
+  <div class="hint-actions">
+    <button id="retryBtn" class="pill hidden">Reintentar</button>
+    <button id="helpBtn" class="pill accent">Cómo conectar la PS5</button>
+  </div>
+</div>
+
+<div id="bar" class="bar">
+  <div id="status" class="status">Capturadora 4K</div>
+  <button class="pill" id="btnMode" title="Resolución y fps de captura">Modo</button>
+  <button class="pill" id="btnShot" title="Foto a resolución completa (F8)">Foto</button>
+  <button class="pill red" id="btnRec" title="Grabar video (F9)">● Grabar</button>
+  <button class="pill" id="btnAudio" title="Sonido en la PC (M)">Audio</button>
+  <button class="pill" id="btnFull" title="Pantalla completa (F11 o doble clic)">⛶</button>
+  <button class="pill" id="btnSettings">Ajustes</button>
+</div>
+
+<pre id="stats" class="stats"></pre>
+<div id="recBadge" class="rec-badge hidden"></div>
+<div id="toasts" class="toasts"></div>
+
+<div id="dialog" class="dialog hidden">
+  <div class="dialog-box" role="dialog" aria-modal="true">
+    <div id="dialogTitle" class="dialog-title"></div>
+    <div id="dialogBody" class="dialog-body"></div>
+    <div id="dialogActions" class="dialog-actions"></div>
+  </div>
+</div>
+
+<script src="view.js"></script>
+<script src="gl.js"></script>
+<script src="capture.js"></script>
+<script src="recorder.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

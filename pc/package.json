@@ -1,0 +1,62 @@
+{
+  "name": "capturadora-4k",
+  "productName": "Capturadora 4K",
+  "version": "1.0.0",
+  "description": "Ver y grabar la señal HDMI de la PS5 (o cualquier consola) desde una capturadora USB, hasta 4K 60 fps.",
+  "main": "src/main.js",
+  "private": true,
+  "license": "MIT",
+  "author": "Capturadora 4K",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test test/*.test.js",
+    "dist": "electron-builder --win nsis portable --x64 --publish never"
+  },
+  "build": {
+    "appId": "com.gaby.capturadora.pc",
+    "productName": "Capturadora 4K",
+    "files": [
+      "src/**/*",
+      "package.json"
+    ],
+    "directories": {
+      "output": "dist",
+      "buildResources": "resources"
+    },
+    "win": {
+      "icon": "resources/icon.png",
+      "target": [
+        "nsis",
+        "portable"
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "artifactName": "Capturadora4K-Instalador-${version}.${ext}",
+      "shortcutName": "Capturadora 4K"
+    },
+    "portable": {
+      "artifactName": "Capturadora4K-Portable-${version}.${ext}"
+    },
+    "linux": {
+      "icon": "resources/icon.png",
+      "target": [
+        "AppImage"
+      ],
+      "category": "Video"
+    },
+    "mac": {
+      "icon": "resources/icon.png",
+      "category": "public.app-category.video",
+      "extendInfo": {
+        "NSCameraUsageDescription": "Para mostrar la imagen de la capturadora HDMI.",
+        "NSMicrophoneUsageDescription": "Para el sonido de la capturadora HDMI."
+      }
+    }
+  },
+  "devDependencies": {
+    "electron": "45.6.1",
+    "electron-builder": "26.18.0"
+  }
+}

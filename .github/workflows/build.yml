@@ -58,3 +58,37 @@ jobs:
           git add QuestNitidez.apk Capturadora4K.apk
           git commit -qm "APK compilado"
           git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}" apk
+
+  pc:
+    name: Capturadora 4K para PC (Windows)
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: pc
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: pc/package-lock.json
+
+      - name: Instalar dependencias
+        run: npm ci
+
+      - name: Pruebas
+        run: npm test
+
+      - name: Compilar instalador y version portable
+        run: npx electron-builder --win nsis portable --x64 --publish never
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+
+      - name: Subir programa para PC
+        uses: actions/upload-artifact@v4
+        with:
+          name: Capturadora4K-PC
+          path: |
+            pc/dist/Capturadora4K-Instalador-*.exe
+            pc/dist/Capturadora4K-Portable-*.exe
