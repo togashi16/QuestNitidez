@@ -10,6 +10,7 @@ import java.nio.FloatBuffer
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.locks.LockSupport
 
 /**
  * Hilo de OpenGL ES 3:
@@ -17,6 +18,9 @@ import java.util.concurrent.TimeUnit
  *  2. Lo convierte a RGB en una textura del tamano COMPLETO del video (p. ej. 3840x2160).
  *  3. Dibuja esa textura en la pantalla, reduciendola con un filtro de calidad si la
  *     pantalla es mas chica, y en el codificador de video a resolucion completa.
+ *  4. Con la generacion de cuadros activa (FrameGen) dibuja la pantalla a su frecuencia
+ *     (90/120/144 Hz) inventando los cuadros intermedios; la grabacion y las fotos siguen
+ *     usando solo los cuadros reales.
  */
 class GlRenderer(private val callbacks: Callbacks) : Thread("GlRenderer") {
 
@@ -25,6 +29,9 @@ class GlRenderer(private val callbacks: Callbacks) : Thread("GlRenderer") {
 
         /** Llamado en el hilo de render con los pixeles RGBA de la captura (fila 0 = arriba). */
         fun onScreenshot(pixels: ByteBuffer, width: Int, height: Int)
+
+        /** La generacion de cuadros no funciona en este equipo y se apago. */
+        fun onFrameGenFailed(message: String) = onRendererError(message)
     }
 
     // ---- Ajustes que cambia la interfaz
@@ -43,6 +50,21 @@ class GlRenderer(private val callbacks: Callbacks) : Thread("GlRenderer") {
     @Volatile var frameWidth = 0
         private set
     @Volatile var frameHeight = 0
+        private set
+
+    // ---- Generacion de cuadros
+    /** La pide la interfaz; solo se usa si la pantalla refresca mas rapido que la capturadora. */
+    @Volatile var frameGenEnabled = false
+    /** Frecuencia actual de la pantalla. */
+    @Volatile var displayHz = 60f
+    /** Se estan generando cuadros ahora mismo. */
+    @Volatile var frameGenActive = false
+        private set
+    /** fps que entrega la capturadora (medido). */
+    @Volatile var sourceFps = 0.0
+        private set
+    /** Retraso agregado por la generacion de cuadros (ms). */
+    @Volatile var frameGenDelayMs = 0.0
         private set
 
     private val commands = ConcurrentLinkedQueue<Runnable>()
@@ -71,12 +93,6 @@ class GlRenderer(private val callbacks: Callbacks) : Thread("GlRenderer") {
         var lastPtsNs = Long.MIN_VALUE
     }
 
-    private class Program(vs: String, fs: String) {
-        val id: Int = linkProgram(vs, fs)
-        private val locations = HashMap<String, Int>()
-        fun loc(name: String): Int = locations.getOrPut(name) { GLES30.glGetUniformLocation(id, name) }
-    }
-
     private class TexFormat(val internal: Int, val format: Int, val bytesPerTexel: Int)
 
     private var quadVbo = 0
@@ -89,8 +105,15 @@ class GlRenderer(private val callbacks: Callbacks) : Thread("GlRenderer") {
     private var fboW = 0
     private var fboH = 0
     private var hasFrame = false
-    private val programs = HashMap<Int, Program>()
-    private var display: Program? = null
+
+    private var frameGen: FrameGen? = null
+    private val pacer = FramePacer()
+    private val ptsBuf = LongArray(FrameGen.RING)
+    private var lastViewRect: FloatArray? = null
+    private var lastFrameNs = 0L
+    private var lastSwapNs = 0L
+    private val programs = HashMap<Int, GlProgram>()
+    private var display: GlProgram? = null
 
     // =====================================================================
     // API (cualquier hilo)
@@ -125,6 +148,10 @@ class GlRenderer(private val callbacks: Callbacks) : Thread("GlRenderer") {
             frameWidth = 0
             frameHeight = 0
         }
+        // Otra captura u otro modo: no se interpola con cuadros viejos
+        pacer.reset()
+        sourceFps = 0.0
+        frameGen?.clear()
         redraw = true
     }
 
@@ -211,12 +238,17 @@ class GlRenderer(private val callbacks: Callbacks) : Thread("GlRenderer") {
     private fun loop() {
         while (!quit) {
             while (true) commands.poll()?.run() ?: break
+            if (!frameGenEnabled && frameGen != null) releaseFrameGen()
 
             val src = source
+            // Generando: la pantalla se dibuja a su frecuencia, sin esperar cuadros nuevos
+            val generating = frameGenEnabled && frameGen != null && window != null && hasFrame && src != 0L &&
+                System.nanoTime() - lastFrameNs < 500_000_000L && FramePacer.useful(pacer.sourceFps, displayHz)
+            frameGenActive = generating
             var newFrame = false
             var ptsNs = 0L
             if (src != 0L) {
-                val buf = NativeCapture.nativeAcquire(src, 20, info)
+                val buf = NativeCapture.nativeAcquire(src, if (generating) 0 else 20, info)
                 if (buf != null) {
                     val slot = info[0].toInt()
                     ptsNs = info[2]
@@ -236,10 +268,24 @@ class GlRenderer(private val callbacks: Callbacks) : Thread("GlRenderer") {
 
             if (newFrame) {
                 hasFrame = true
+                val arrival = System.nanoTime()
+                lastFrameNs = arrival
+                val continuous = pacer.onFrame(ptsNs, arrival)
+                sourceFps = pacer.sourceFps
+                frameGenDelayMs = pacer.addedDelayNs / 1e6
+                if (frameGenEnabled && (pacer.sourceFps == 0.0 || FramePacer.useful(pacer.sourceFps, displayHz))) {
+                    prepareFrameGen(continuous, ptsNs)
+                } else {
+                    frameGen?.clear()  // este cuadro no se guardo: los anteriores ya no siguen
+                }
                 encodeFrame(ptsNs)
             }
             if (screenshotRequested && hasFrame) takeScreenshot()
-            if (newFrame || redraw) {
+            if (generating && frameGen != null) {
+                redraw = false
+                drawWindowGenerated()
+                pace()
+            } else if (newFrame || redraw) {
                 redraw = false
                 drawWindow()
             }
@@ -266,7 +312,7 @@ class GlRenderer(private val callbacks: Callbacks) : Thread("GlRenderer") {
         GLES30.glVertexAttribPointer(0, 2, GLES30.GL_FLOAT, false, 0, 0)
         GLES30.glDisable(GLES30.GL_DEPTH_TEST)
         GLES30.glDisable(GLES30.GL_BLEND)
-        display = Program(VS_DISPLAY, FS_DISPLAY)
+        display = GlProgram(VS_DISPLAY, FS_DISPLAY)
     }
 
     private fun drawQuad() {
@@ -340,7 +386,7 @@ class GlRenderer(private val callbacks: Callbacks) : Thread("GlRenderer") {
         hasFrame = false
     }
 
-    private fun programFor(layout: Int): Program? {
+    private fun programFor(layout: Int): GlProgram? {
         programs[layout]?.let { return it }
         val fs = when (layout) {
             LAYOUT_YUV_PLANAR -> FS_PLANAR
@@ -353,7 +399,7 @@ class GlRenderer(private val callbacks: Callbacks) : Thread("GlRenderer") {
             LAYOUT_BGR24 -> FS_RGB.replace(".rgb", ".bgr")
             else -> return null
         }
-        return Program(VS_CONVERT, fs).also { programs[layout] = it }
+        return GlProgram(VS_CONVERT, fs).also { programs[layout] = it }
     }
 
     private fun isYuv(layout: Int) = layout != LAYOUT_RGB24 && layout != LAYOUT_BGR24 && layout != LAYOUT_RGBA
@@ -399,7 +445,7 @@ class GlRenderer(private val callbacks: Callbacks) : Thread("GlRenderer") {
     }
 
     /** Matriz YUV -> RGB (BT.601 / BT.709, rango completo o limitado). */
-    private fun setColorUniforms(prog: Program, jpeg: Boolean, height: Int) {
+    private fun setColorUniforms(prog: GlProgram, jpeg: Boolean, height: Int) {
         val full = when (colorRange) {
             1 -> true
             2 -> false
@@ -431,17 +477,22 @@ class GlRenderer(private val callbacks: Callbacks) : Thread("GlRenderer") {
 
     private fun drawFrame(targetW: Int, targetH: Int, rect: FloatArray) {
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+        drawTexture(if (hasFrame) fboTex else 0, fboW, fboH, targetW, targetH, rect)
+    }
+
+    /** Dibuja un cuadro completo en el framebuffer actual (pantalla, codificador o vista). */
+    private fun drawTexture(tex: Int, texW: Int, texH: Int, targetW: Int, targetH: Int, rect: FloatArray) {
         GLES30.glViewport(0, 0, targetW, targetH)
         GLES30.glClearColor(0f, 0f, 0f, 1f)
         GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
-        if (!hasFrame) return
+        if (tex == 0) return
         val p = display ?: return
         GLES30.glUseProgram(p.id)
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
-        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, fboTex)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, tex)
         GLES30.glUniform1i(p.loc("uTex0"), 0)
         GLES30.glUniform4f(p.loc("uRect"), rect[0], rect[1], rect[2], rect[3])
-        GLES30.glUniform2f(p.loc("uTexSize"), fboW.toFloat(), fboH.toFloat())
+        GLES30.glUniform2f(p.loc("uTexSize"), texW.toFloat(), texH.toFloat())
         drawQuad()
     }
 
@@ -453,6 +504,110 @@ class GlRenderer(private val callbacks: Callbacks) : Thread("GlRenderer") {
         drawFrame(windowW, windowH, rect)
         egl!!.swapBuffers(win)
         if (hasFrame) framesDrawn++
+    }
+
+    // ---------------------------------------------------------------------
+    // Generacion de cuadros
+    // ---------------------------------------------------------------------
+
+    private fun frameGenOrNull(): FrameGen? {
+        frameGen?.let { return it }
+        return try {
+            FrameGen(::drawQuad).also { frameGen = it }
+        } catch (t: Throwable) {
+            failFrameGen(t)
+            null
+        }
+    }
+
+    private fun viewRect() = ViewTransform.rect(windowW, windowH, fboW, fboH, scaleMode, zoom, panX, panY)
+
+    /**
+     * Las vistas guardadas siguen el tamano de la pantalla y el zoom. Si cambiaron, las viejas
+     * ya no sirven (queda solo el cuadro mas nuevo) y devuelve true.
+     */
+    private fun syncViews(g: FrameGen, rect: FloatArray): Boolean {
+        if (g.viewW == windowW && g.viewH == windowH && rect.contentEquals(lastViewRect)) return false
+        g.ensureViews(windowW, windowH)
+        g.keepNewest()
+        lastViewRect = rect
+        return true
+    }
+
+    /** Dibuja el cuadro completo actual, reducido, en la vista del cuadro mas nuevo. */
+    private fun renderNewestView(g: FrameGen, rect: FloatArray) {
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, g.newestViewFbo())
+        drawTexture(fboTex, fboW, fboH, windowW, windowH, rect)
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+    }
+
+    /** Llego un cuadro real: se guarda (piramide, movimiento desde el anterior y vista). */
+    private fun prepareFrameGen(continuous: Boolean, ptsNs: Long) {
+        val g = frameGenOrNull() ?: return
+        try {
+            if (window == null || windowW <= 0 || windowH <= 0) {
+                g.clear()
+                return
+            }
+            g.ensure(fboW, fboH)
+            val rect = viewRect()
+            // Vistas nuevas: la del cuadro anterior se perdio, se empieza de cero
+            if (syncViews(g, rect)) g.clear()
+            g.push(fboTex, ptsNs, continuous)
+            renderNewestView(g, rect)
+        } catch (t: Throwable) {
+            failFrameGen(t)
+        }
+    }
+
+    private fun drawWindowGenerated() {
+        val win = window ?: return
+        val g = frameGen ?: return
+        try {
+            useSurface(win)
+            val rect = viewRect()
+            if (syncViews(g, rect) && g.count > 0) renderNewestView(g, rect)
+            if (g.count == 0) {
+                drawFrame(windowW, windowH, rect)
+            } else {
+                val n = g.ptsList(ptsBuf)
+                val pick = FramePacer.pick(ptsBuf, n, pacer.shownTime(System.nanoTime()))
+                g.drawInterpolated(pick.pos, pick.t, rect, windowW, windowH)
+            }
+        } catch (t: Throwable) {
+            failFrameGen(t)
+            return
+        }
+        egl!!.swapBuffers(win)
+        framesDrawn++
+    }
+
+    /** Si la pantalla no frena el dibujo (sin vsync) se espera un refresco. */
+    private fun pace() {
+        val now = System.nanoTime()
+        val period = (1e9 / displayHz.coerceIn(30f, 240f)).toLong()
+        val since = now - lastSwapNs
+        if (lastSwapNs != 0L && since in 0 until period / 2) LockSupport.parkNanos(period - since)
+        lastSwapNs = System.nanoTime()
+    }
+
+    private fun releaseFrameGen() {
+        try {
+            frameGen?.release()
+        } catch (t: Throwable) {
+            Log.w(TAG, "releaseFrameGen", t)
+        }
+        frameGen = null
+        frameGenActive = false
+        lastViewRect = null
+    }
+
+    private fun failFrameGen(t: Throwable) {
+        Log.e(TAG, "generacion de cuadros", t)
+        frameGenEnabled = false
+        releaseFrameGen()
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+        callbacks.onFrameGenFailed("La generación de cuadros no funciona en este equipo: ${t.message ?: t}")
     }
 
     private fun encodeFrame(ptsNs: Long) {
@@ -492,8 +647,10 @@ class GlRenderer(private val callbacks: Callbacks) : Thread("GlRenderer") {
             pbuffer?.let { useSurface(it) }
             val ids = IntArray(1)
             for (i in 0 until 3) if (planeTex[i] != 0) GLES30.glDeleteTextures(1, planeTex, i)
-            if (fboTex != 0) { ids[0] = fboTex; GLES30.glDeleteTextures(1, ids, 0) }
+            frameGen?.release()
+            frameGen = null
             if (fbo != 0) { ids[0] = fbo; GLES30.glDeleteFramebuffers(1, ids, 0) }
+            if (fboTex != 0) { ids[0] = fboTex; GLES30.glDeleteTextures(1, ids, 0) }
             if (quadVbo != 0) { ids[0] = quadVbo; GLES30.glDeleteBuffers(1, ids, 0) }
             programs.values.forEach { GLES30.glDeleteProgram(it.id) }
             display?.let { GLES30.glDeleteProgram(it.id) }
@@ -523,40 +680,6 @@ class GlRenderer(private val callbacks: Callbacks) : Thread("GlRenderer") {
         const val LAYOUT_RGB24 = 7
         const val LAYOUT_BGR24 = 8
         const val LAYOUT_RGBA = 9
-
-        private fun compileShader(type: Int, src: String): Int {
-            val s = GLES30.glCreateShader(type)
-            GLES30.glShaderSource(s, src)
-            GLES30.glCompileShader(s)
-            val ok = IntArray(1)
-            GLES30.glGetShaderiv(s, GLES30.GL_COMPILE_STATUS, ok, 0)
-            if (ok[0] == 0) {
-                val log = GLES30.glGetShaderInfoLog(s)
-                GLES30.glDeleteShader(s)
-                throw IllegalStateException("Shader: $log")
-            }
-            return s
-        }
-
-        private fun linkProgram(vs: String, fs: String): Int {
-            val v = compileShader(GLES30.GL_VERTEX_SHADER, vs)
-            val f = compileShader(GLES30.GL_FRAGMENT_SHADER, fs)
-            val p = GLES30.glCreateProgram()
-            GLES30.glAttachShader(p, v)
-            GLES30.glAttachShader(p, f)
-            GLES30.glBindAttribLocation(p, 0, "aPos")
-            GLES30.glLinkProgram(p)
-            GLES30.glDeleteShader(v)
-            GLES30.glDeleteShader(f)
-            val ok = IntArray(1)
-            GLES30.glGetProgramiv(p, GLES30.GL_LINK_STATUS, ok, 0)
-            if (ok[0] == 0) {
-                val log = GLES30.glGetProgramInfoLog(p)
-                GLES30.glDeleteProgram(p)
-                throw IllegalStateException("Programa GL: $log")
-            }
-            return p
-        }
 
         // Conversion: dibuja un cuadrado que cubre la textura de salida.
         // La fila 0 de las texturas (arriba de la imagen) cae en la fila 0 del FBO.

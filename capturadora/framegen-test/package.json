@@ -1,0 +1,11 @@
+{
+  "name": "capturadora-framegen-test",
+  "private": true,
+  "description": "Prueba de los shaders de generacion de cuadros de la Capturadora 4K en WebGL2",
+  "scripts": {
+    "test": "node framegen-test.js"
+  },
+  "devDependencies": {
+    "playwright": "1.63.0"
+  }
+}

@@ -69,6 +69,35 @@ jobs:
           git commit -qm "APK compilado"
           git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}" apk
 
+  framegen:
+    name: Generación de cuadros (shaders en WebGL2)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: capturadora/framegen-test
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Instalar Playwright y Chromium
+        run: |
+          npm install --no-audit --no-fund
+          npx playwright install --with-deps chromium
+
+      - name: Probar la generación de cuadros
+        run: node framegen-test.js resultados
+
+      - name: Subir imágenes de la prueba
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Generacion-de-cuadros-prueba
+          path: capturadora/framegen-test/resultados
+          if-no-files-found: ignore
+
   pc:
     name: Capturadora 4K para PC (Windows)
     runs-on: windows-latest

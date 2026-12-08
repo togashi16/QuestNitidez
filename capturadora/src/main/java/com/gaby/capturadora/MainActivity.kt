@@ -20,6 +20,7 @@ import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.hardware.display.DisplayManager
 import android.hardware.usb.UsbConstants
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbDeviceConnection
@@ -38,8 +39,10 @@ import android.util.Log
 import android.util.TypedValue
 import android.view.GestureDetector
 import android.view.Gravity
+import android.view.Display
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
+import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
@@ -61,6 +64,7 @@ import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 /**
  * Capturadora 4K
@@ -130,6 +134,9 @@ class MainActivity : Activity(), SurfaceHolder.Callback, GlRenderer.Callbacks, A
     private lateinit var recButton: TextView
     private lateinit var audioButton: TextView
     private lateinit var batteryButton: TextView
+    private lateinit var frameGenButton: TextView
+    private var frameGenSlowTicks = 0
+    private var frameGenSlowWarned = false
     private var viewW = 0
     private var viewH = 0
     private var hintShown = true
@@ -159,6 +166,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, GlRenderer.Callbacks, A
             scaleMode = prefs.scaleMode
             colorRange = prefs.colorRange
             colorMatrix = prefs.colorMatrix
+            frameGenEnabled = prefs.frameGen
         }
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         window.attributes = window.attributes.apply {
@@ -185,6 +193,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback, GlRenderer.Callbacks, A
         started = true
         enterImmersive()
         power.start()
+        (getSystemService(Context.DISPLAY_SERVICE) as DisplayManager).registerDisplayListener(displayListener, main)
+        applyDisplayRate()
         main.post(statsTick)
         ensurePermissionsThenConnect()
     }
@@ -194,6 +204,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, GlRenderer.Callbacks, A
         main.removeCallbacks(statsTick)
         main.removeCallbacks(reconnectTimeout)
         power.stop()
+        (getSystemService(Context.DISPLAY_SERVICE) as DisplayManager).unregisterDisplayListener(displayListener)
         runIo { disconnectBlocking() }
         super.onStop()
     }
@@ -666,6 +677,15 @@ class MainActivity : Activity(), SurfaceHolder.Callback, GlRenderer.Callbacks, A
         toast("Error de video: $message")
     }
 
+    override fun onFrameGenFailed(message: String) {
+        main.post {
+            prefs.frameGen = false
+            applyDisplayRate()
+            updateFrameGenButton()
+        }
+        toast(message)
+    }
+
     override fun onAudioState(active: Boolean, message: String?) {
         main.post { updateAudioButton() }
         if (message != null) toast(message)
@@ -759,6 +779,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback, GlRenderer.Callbacks, A
         addButton(audioButton)
         batteryButton = pill("🔋") { showChargingHelp() }
         addButton(batteryButton)
+        frameGenButton = pill("Gen. cuadros") { toggleFrameGen() }
+        addButton(frameGenButton)
         addButton(pill("Ajustes") { showSettings() })
         controls = bar
         root.addView(bar, FrameLayout.LayoutParams(MATCH, WRAP, Gravity.TOP))
@@ -790,6 +812,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, GlRenderer.Callbacks, A
         })
 
         updateAudioButton()
+        updateFrameGenButton()
         return root
     }
 
@@ -992,6 +1015,142 @@ class MainActivity : Activity(), SurfaceHolder.Callback, GlRenderer.Callbacks, A
         }
     }
 
+    // ---- Generacion de cuadros y frecuencia de la pantalla
+
+    private val displayListener = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(displayId: Int) = Unit
+        override fun onDisplayRemoved(displayId: Int) = Unit
+        override fun onDisplayChanged(displayId: Int) {
+            currentDisplay()?.let { renderer.displayHz = it.refreshRate }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun currentDisplay(): Display? {
+        if (Build.VERSION.SDK_INT >= 30) {
+            try {
+                display?.let { return it }
+            } catch (_: RuntimeException) {
+                // Sin pantalla asociada todavia: se usa la principal
+            }
+        }
+        return try {
+            windowManager.defaultDisplay
+        } catch (_: RuntimeException) {
+            null
+        }
+    }
+
+    /** Modo de pantalla con la frecuencia mas alta y la misma resolucion. */
+    private fun fastestMode(d: Display): Display.Mode? {
+        val cur = d.mode
+        return d.supportedModes
+            .filter { it.physicalWidth == cur.physicalWidth && it.physicalHeight == cur.physicalHeight }
+            .maxByOrNull { it.refreshRate }
+    }
+
+    private fun maxRefreshHz(): Float {
+        val d = currentDisplay() ?: return 60f
+        return fastestMode(d)?.refreshRate ?: d.refreshRate
+    }
+
+    /** Con la generacion de cuadros se pide la frecuencia mas alta de la pantalla (90/120/144 Hz). */
+    private fun applyDisplayRate() {
+        val d = currentDisplay() ?: return
+        val on = prefs.frameGen
+        val best = if (on) fastestMode(d) else null
+        val modeId = best?.modeId ?: 0
+        if (window.attributes.preferredDisplayModeId != modeId) {
+            window.attributes = window.attributes.apply { preferredDisplayModeId = modeId }
+        }
+        if (Build.VERSION.SDK_INT >= 30 && ::surfaceView.isInitialized) {
+            try {
+                val surface = surfaceView.holder.surface
+                if (surface.isValid) {
+                    surface.setFrameRate(best?.refreshRate ?: 0f, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT)
+                }
+            } catch (e: RuntimeException) {
+                Log.w(TAG, "setFrameRate", e)
+            }
+        }
+        renderer.displayHz = d.refreshRate
+    }
+
+    private fun sourceFpsGuess(): Double {
+        val measured = renderer.sourceFps
+        return if (measured > 0) measured else currentMode?.fpsRounded?.toDouble() ?: 0.0
+    }
+
+    private fun toggleFrameGen() {
+        val on = !prefs.frameGen
+        prefs.frameGen = on
+        renderer.frameGenEnabled = on
+        frameGenSlowTicks = 0
+        frameGenSlowWarned = false
+        applyDisplayRate()
+        updateFrameGenButton()
+        if (!on) {
+            toast("Generación de cuadros desactivada")
+            return
+        }
+        val hz = maxRefreshHz()
+        val src = sourceFpsGuess()
+        toast(
+            when {
+                src > 0 && !FramePacer.useful(src, hz) ->
+                    "Tu pantalla llega a ${hz.roundToInt()} Hz: no puede mostrar más que los ${src.roundToInt()} fps " +
+                        "de la capturadora. Sirve con modos de 30 fps" +
+                        if (quest) " o con el Quest a 120 Hz (Configuración → Sistema → Pantalla)." else "."
+                src > 0 ->
+                    "Generación de cuadros: ${src.roundToInt()} → ${hz.roundToInt()} fps. Agrega unos " +
+                        "${(1000 / src + 8).roundToInt()} ms de retraso: para juegos competitivos mejor apágala."
+                else ->
+                    "Generación de cuadros activada: hasta ${hz.roundToInt()} fps (la frecuencia de tu pantalla)."
+            },
+        )
+    }
+
+    private fun updateFrameGenButton() {
+        val on = prefs.frameGen
+        frameGenButton.text = when {
+            !on -> "Gen. cuadros ✕"
+            renderer.frameGenActive -> "Gen. cuadros " + renderer.displayHz.roundToInt()
+            else -> "Gen. cuadros ✓"
+        }
+        frameGenButton.setTextColor(if (on && renderer.frameGenActive) accent else fg)
+    }
+
+    /** Linea de estadisticas de la generacion de cuadros. */
+    private fun frameGenStats(): String? {
+        if (!prefs.frameGen) return null
+        val hz = renderer.displayHz
+        val src = renderer.sourceFps
+        return when {
+            renderer.frameGenActive ->
+                String.format(Locale.US, "Gen.cuad. %.0f → %.0f fps · retraso +%.0f ms", src, hz, renderer.frameGenDelayMs)
+            src > 0 && !FramePacer.useful(src, hz) ->
+                String.format(Locale.US, "Gen.cuad. sin efecto: pantalla %.0f Hz, captura %.0f fps", hz, src)
+            else -> "Gen.cuad. esperando video"
+        }
+    }
+
+    /** Avisa una vez si el equipo no alcanza a dibujar a la frecuencia de la pantalla. */
+    private fun checkFrameGenSpeed(drawFps: Double) {
+        if (!prefs.frameGen || !renderer.frameGenActive) {
+            frameGenSlowTicks = 0
+            return
+        }
+        if (drawFps >= renderer.displayHz * 0.8) {
+            frameGenSlowTicks = 0
+        } else if (++frameGenSlowTicks >= 6 && !frameGenSlowWarned) {
+            frameGenSlowWarned = true
+            toast(
+                "Este equipo no alcanza a dibujar ${renderer.displayHz.roundToInt()} fps con la generación de cuadros: " +
+                    "prueba un modo de 1080p en «Modo» o apágala",
+            )
+        }
+    }
+
     // ---- Bateria
 
     private fun batteryText(s: PowerMonitor.State, long: Boolean): String {
@@ -1119,6 +1278,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, GlRenderer.Callbacks, A
             "Hilos para MJPEG: " + threadNames[prefs.decodeThreads.coerceIn(0, 6)],
             "Estadísticas: " + if (prefs.showStats) "visibles" else "ocultas",
             say("Cargar el celular mientras transmites"),
+            "Generación de cuadros: " + if (prefs.frameGen) "activada" else "desactivada",
             "Diagnóstico (si no se conecta)",
             "Ayuda: " + helpTitle().replaceFirstChar { it.lowercase() },
         )
@@ -1149,8 +1309,9 @@ class MainActivity : Activity(), SurfaceHolder.Callback, GlRenderer.Callbacks, A
                         setControlsVisible(true)
                     }
                     6 -> showChargingHelp()
-                    7 -> showDiagnostics()
-                    8 -> showHelp()
+                    7 -> toggleFrameGen()
+                    8 -> showDiagnostics()
+                    9 -> showHelp()
                 }
             }
             .show()
@@ -1326,11 +1487,15 @@ class MainActivity : Activity(), SurfaceHolder.Callback, GlRenderer.Callbacks, A
             }
             sb.append(String.format(Locale.US, "Pantalla  %5.1f fps  %s → %d×%d\n", drawFps, sizeNow, viewW, viewH))
             sb.append(String.format(Locale.US, "Descartes %5.1f/s  errores %d", dropFps, stats[3]))
+            frameGenStats()?.let { sb.append('\n').append(it) }
             power.state?.let { sb.append("\nBatería   ").append(batteryText(it, long = true)) }
             statsText.text = sb.toString()
         } else if (prefs.showStats) {
             statsText.text = "Sin video"
         }
+
+        checkFrameGenSpeed(drawFps)
+        updateFrameGenButton()
 
         // Tiempo de grabacion
         if (recorder != null) {
@@ -1359,6 +1524,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, GlRenderer.Callbacks, A
         viewW = width
         viewH = height
         renderer.setWindow(holder.surface, width, height)
+        applyDisplayRate()
     }
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
@@ -1450,6 +1616,13 @@ class MainActivity : Activity(), SurfaceHolder.Callback, GlRenderer.Callbacks, A
                 "prueba otro. Si te quitas el visor y se suspende, la app guarda la grabación y vuelve a " +
                 "conectar la capturadora cuando te lo pones."
 
+        private const val FRAMEGEN_HELP =
+            "Generación de cuadros («Gen. cuadros»): inventa cuadros intermedios a partir del movimiento " +
+                "para que la imagen se vea más fluida que lo que entrega la capturadora, hasta la frecuencia " +
+                "de tu pantalla (por ejemplo 60 → 120 fps o 30 → 120 fps). Agrega un cuadro de retraso " +
+                "(unos 25 ms a 60 fps) y puede dejar pequeños defectos en los bordes de lo que se mueve rápido. " +
+                "Las fotos y los videos se guardan con los cuadros reales."
+
         private const val HELP_TEXT_QUEST =
             "1. En la PS5: Ajustes → Sistema → HDMI → desactiva «Habilitar HDCP». " +
                 "Con HDCP activo la capturadora recibe la imagen en negro.\n\n" +
@@ -1469,7 +1642,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback, GlRenderer.Callbacks, A
                 "videos se guardan a resolución completa en el visor (Imágenes/Capturadora y " +
                 "Películas/Capturadora): conecta el Quest a la PC para copiarlos.\n\n" +
                 "8. Controles: apunta y aprieta el gatillo para tocar. Joystick arriba/abajo sobre la imagen: " +
-                "zoom; doble clic: pixeles 1:1; arrastra para moverte. Agranda la ventana desde sus esquinas."
+                "zoom; doble clic: pixeles 1:1; arrastra para moverte. Agranda la ventana desde sus esquinas.\n\n" +
+                FRAMEGEN_HELP + " En el Quest sube la frecuencia a 120 Hz: Configuración → Sistema → Pantalla."
 
         private const val HELP_TEXT =
             "1. En la PS5: Ajustes → Sistema → HDMI → desactiva «Habilitar HDCP». " +
@@ -1486,6 +1660,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, GlRenderer.Callbacks, A
                 "guardan a resolución completa (si el codificador del celular soporta 4K). " +
                 "Doble toque o pellizco para ver los pixeles 1:1.\n\n" +
                 "6. Para cargar el celular mientras transmites hace falta un hub USB-C con carga PD: " +
-                "toca el botón de la batería para ver cómo conectarlo."
+                "toca el botón de la batería para ver cómo conectarlo.\n\n" +
+                FRAMEGEN_HELP
     }
 }

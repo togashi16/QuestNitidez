@@ -31,6 +31,7 @@ usando una **capturadora HDMI → USB** (tipo UVC, las que funcionan sin drivers
 - **Foto** guarda la imagen a resolución completa (por ejemplo 3840×2160) en *Imágenes/Capturadora*.
 - Escuchas el audio del juego en el celular. Pellizco o doble toque para ver los píxeles 1:1.
 - Formatos: MJPEG (decodificado en varios hilos con libjpeg-turbo + NEON), YUY2, UYVY, NV12, NV21, I420.
+- **Generación de cuadros** opcional: hasta 120 fps (o la frecuencia de tu pantalla) con video de 60 fps.
 
 ## Obtener el APK
 Pestaña **Actions** → último "Compilar APK" → descarga **Capturadora4K-apk** (dentro está `capturadora-phone-debug.apk`).
@@ -82,13 +83,37 @@ En el Quest: gatillo = tocar, joystick arriba/abajo sobre la imagen = zoom, dobl
 El Quest no tiene driver de video USB (las capturadoras no aparecen como cámaras), por eso la app
 lee la capturadora por USB directo con libusb/libuvc, igual que en el celular.
 
+## Generación de cuadros (más fps que la capturadora)
+El botón **«Gen. cuadros»** inventa cuadros intermedios a partir del movimiento de la imagen para que se
+vea más fluida: hasta la frecuencia de la pantalla, por ejemplo **60 → 120 fps** en un celular o un Quest
+a 120 Hz, 60 → 90, o 30 → 120. No puede pasar de lo que refresca la pantalla: con una de 60 Hz no tiene
+efecto con video de 60 fps (sí con modos de 30 fps). **240 fps solo se verían en una pantalla de 240 Hz**;
+los celulares llegan a 120/144 Hz y el Quest a 120 Hz.
+
+- Al activarla, la app pide la frecuencia más alta de la pantalla. En el Quest sube la frecuencia a 120 Hz en
+  Configuración → Sistema → Pantalla.
+- Agrega un cuadro de retraso (unos 25 ms con video de 60 fps): para juegos competitivos mejor apágala.
+- Puede dejar pequeños defectos en los bordes de lo que se mueve muy rápido. En los cambios de escena no
+  inventa nada (muestra el cuadro real).
+- Las fotos y los videos se guardan con los cuadros reales. Con las estadísticas activadas se ve cuántos
+  fps genera y el retraso agregado.
+
+Cómo funciona (`FrameGen.kt`, todo en la GPU con OpenGL ES 3): por cada cuadro real arma una pirámide de
+luminancia (480, 240, 120 y 60 px de ancho), busca el movimiento por bloques del nivel más chico al más
+grande con búsqueda simétrica (el vector queda en el instante intermedio) y lo suaviza con sus vecinos.
+Guarda los últimos 4 cuadros con su movimiento, y en cada refresco de la pantalla (`FramePacer.kt`) elige el
+par que rodea el instante a mostrar y mezcla los dos cuadros desplazados; donde no coinciden (algo aparece
+o se tapa) usa el cuadro más cercano. Los shaders se prueban en WebGL2 con escenas de movimiento conocido:
+`cd capturadora/framegen-test && npm install && npx playwright install chromium && npm test`.
+
 ## Cómo funciona por dentro
 - `cpp/third_party`: libusb 1.0.30, libuvc 0.0.9 (con un pequeño ajuste para Android, ver
   `CAPTURADORA_PATCHES.md`) y libjpeg-turbo 3.1.3.
 - `cpp/frame_pipeline.cpp`: recibe los cuadros USB, decodifica MJPEG en paralelo directo a planos YUV
   y se queda solo con el más nuevo (latencia mínima).
 - `GlRenderer.kt`: OpenGL ES 3. Convierte YUV→RGB en la GPU a resolución completa, lo dibuja en pantalla
-  y en la superficie del codificador de video.
+  y en la superficie del codificador de video. Con la generación de cuadros dibuja la pantalla a su
+  frecuencia con `FrameGen.kt` y `FramePacer.kt`.
 - `Recorder.kt` / `AudioEngine.kt`: MediaCodec + MediaMuxer, audio USB con AudioRecord.
 
 ---

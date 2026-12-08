@@ -32,6 +32,11 @@ class Prefs(context: Context) {
         get() = sp.getBoolean("stats", true)
         set(v) = sp.edit().putBoolean("stats", v).apply()
 
+    /** Generacion de cuadros (mas fps en pantallas de 90/120/144 Hz). */
+    var frameGen: Boolean
+        get() = sp.getBoolean("framegen", false)
+        set(v) = sp.edit().putBoolean("framegen", v).apply()
+
     var monitorAudio: Boolean
         get() = sp.getBoolean("monitor", true)
         set(v) = sp.edit().putBoolean("monitor", v).apply()
