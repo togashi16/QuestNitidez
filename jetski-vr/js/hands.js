@@ -18,15 +18,39 @@ const SEG_R = { proximal: 0.0105, intermediate: 0.0095, distal: 0.0085 };
 const _v = new THREE.Vector3(), _w = new THREE.Vector3(), _q = new THREE.Quaternion();
 const AX = new THREE.Vector3(1, 0, 0), AY = new THREE.Vector3(0, 1, 0), AZ = new THREE.Vector3(0, 0, 1);
 
+function gltfJsonToGlb(json) {
+  const buf = json.buffers[0];
+  const uri = buf.uri || '';
+  const comma = uri.indexOf(',');
+  if (!uri.startsWith('data:') || comma < 0) throw new Error('glTF sin buffer embebido');
+  const raw = atob(uri.slice(comma + 1));
+  const bin = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) bin[i] = raw.charCodeAt(i);
+  delete buf.uri;
+  const enc = new TextEncoder().encode(JSON.stringify(json));
+  const jl = (enc.length + 3) & ~3, bl = (bin.length + 3) & ~3;
+  const out = new ArrayBuffer(12 + 8 + jl + 8 + bl);
+  const dv = new DataView(out), u8 = new Uint8Array(out);
+  dv.setUint32(0, 0x46546c67, true); dv.setUint32(4, 2, true); dv.setUint32(8, out.byteLength, true);
+  dv.setUint32(12, jl, true); dv.setUint32(16, 0x4e4f534a, true);
+  u8.fill(0x20, 20, 20 + jl); u8.set(enc, 20);
+  const o = 20 + jl;
+  dv.setUint32(o, bl, true); dv.setUint32(o + 4, 0x004e4942, true);
+  u8.set(bin, o + 8);
+  return out;
+}
+
 let assets = null;
 export async function loadHandAssets(base = './models/') {
   if (assets) return assets;
+  // Los modelos van como glTF JSON con el buffer embebido (data URI). Se decodifica aquí y se
+  // rearma un GLB en memoria, así no hace falta pedir el data URI por red (CSP).
   const get = async (n) => {
     const r = await fetch(base + n);
     if (!r.ok) throw new Error('No se pudo cargar ' + n);
-    return r.arrayBuffer();
+    return gltfJsonToGlb(await r.json());
   };
-  const [left, right] = await Promise.all([get('hand-left.glb'), get('hand-right.glb')]);
+  const [left, right] = await Promise.all([get('hand-left.gltf.json'), get('hand-right.gltf.json')]);
   assets = { left, right, tex: null };
   return assets;
 }

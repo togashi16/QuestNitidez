@@ -1,10 +1,12 @@
-# Modelos de mano (hand-left.glb, hand-right.glb)
+# Modelos de mano (hand-left.gltf.json, hand-right.gltf.json)
 
 Origen: perfil `generic-hand` de **WebXR Input Profiles** (W3C Immersive Web),
 paquete `@webxr-input-profiles/assets` 1.0.19:
 https://github.com/immersive-web/webxr-input-profiles
 
-Los archivos se incluyen sin cambios (solo se renombraron). El juego los vuelve a
+Los `.glb` originales (`left.glb`, `right.glb`) se convirtieron sin pérdida a glTF JSON
+con el buffer embebido como data URI, para que el hosting los sirva como `.json`. La
+geometría, el esqueleto y los materiales son idénticos byte a byte. El juego los vuelve a
 articular, los cierra sobre el puño y les pinta un guante en tiempo de ejecución
 (`js/hands.js`, `js/glovetex.js`).
 
