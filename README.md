@@ -33,6 +33,16 @@ La moto de agua es un modelo de carreras supercargado detallado, al estilo de la
 2. En las Quest abre el navegador y entra en **https://togashi16.github.io/QuestNitidez/**
 3. Pulsa **Entrar en VR**, siéntate y aprieta el **gatillo derecho** para empezar la carrera.
 
+## APK para las Quest (sin internet)
+El juego también se instala como app. El APK lleva el juego dentro (módulo `olaturbo/`).
+1. GitHub lo compila solo: pestaña **Actions** → último "Compilar APK" → descarga **OlaTurboVR-apk** (viene en un .zip; dentro está `olaturbo-debug.apk`).
+2. Instálalo como la otra app: modo desarrollador y SideQuest o `adb install olaturbo-debug.apk`.
+3. Abre **Ola Turbo VR** desde la Biblioteca → **Fuentes desconocidas**.
+
+La app arranca un pequeño servidor dentro de las gafas y abre el juego en el **navegador de las Quest** (`http://127.0.0.1:8642`). Así funciona porque las Quest solo permiten la realidad virtual web en su navegador. No hace falta internet ni GitHub Pages. Después pulsa **Entrar en VR**. El botón **Cerrar servidor** (o "Cerrar" en el aviso del sistema) lo apaga.
+
+Cada compilación de GitHub firma el APK con una clave de depuración nueva. Para instalar una versión más nueva, desinstala antes la anterior.
+
 ## Controles en VR
 | Mando | Acción |
 |---|---|
