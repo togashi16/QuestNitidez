@@ -409,17 +409,64 @@ function switchFace(w, h, cell) {
   for (let i = 0; i < U.count; i++) U.setXY(i, cu + U.getX(i) * 0.25, cv + U.getY(i) * 0.5);
   return g;
 }
-// carcasa del espejo: caja angulosa que se estrecha hacia fuera
-function mirrorHousing(s) {
-  const g = rbox(0.17, 0.074, 0.062, 0.009);
+// ---------- tablero (como la imagen de referencia) ----------
+// Marco local del tablero: x lateral, y "arriba" en el plano de la pantalla (hacia la proa),
+// z normal de la pantalla (mira al piloto). La pantalla es un octogono alargado dentro de un
+// bisel negro brillante, sobre una carcasa de carbono facetada con una visera en arista que
+// le da sombra; a los lados, mejillas con la pintura del capó donde se apoyan los espejos.
+const DASH = mat([0, 0.965, -0.655], [-0.95, 0, 0]);
+const octagon = (w, h, cw, chT, chB) => [
+  [-w + cw, h], [w - cw, h], [w, h - chT], [w, -h + chB * 0.6], [w - cw * 0.8, -h], [-w + cw * 0.8, -h], [-w, -h + chB * 0.6], [-w, h - chT],
+];
+const DASH_OUT = octagon(0.158, 0.064, 0.05, 0.034, 0.06);
+const DASH_SCR = octagon(0.138, 0.048, 0.042, 0.027, 0.048);
+const shapeOf = (pts, k = 1) => new THREE.Shape(pts.map(([x, y]) => new THREE.Vector2(x * k, y * k)));
+// extrusion con chaflan (caras facetadas)
+const extrude = (shape, depth, bevel, z0 = 0) => {
+  const g = new THREE.ExtrudeGeometry(shape, { depth, bevelEnabled: bevel > 0, bevelThickness: bevel, bevelSize: bevel, bevelSegments: 1, curveSegments: 4 });
+  g.translate(0, 0, z0);
+  return g;
+};
+// visera: cubierta de carbono en tejado sobre la pantalla (vista desde el piloto es un
+// pentagono con el pico arriba), con el labio inferior adelantado para dar sombra y una
+// arista central; por detras baja macizo hasta el capó
+const VISOR = [[-0.168, 0.05], [0.168, 0.05], [0.172, 0.088], [0.055, 0.128], [0, 0.136], [-0.055, 0.128], [-0.172, 0.088]];
+const VZ0 = -0.17, VZ1 = 0.008;
+function visorLift(x, y, f) {
+  // f: 0 cara trasera .. 1 cara que mira al piloto
+  return 0.026 * (1 - smoothstep(0.05, 0.13, y)) + f * 0.013 * (1 - Math.min(1, Math.abs(x) / 0.172)) * smoothstep(0.05, 0.08, y);
+}
+function dashVisor() {
+  const g = extrude(shapeOf(VISOR), VZ1 - VZ0 - 0.008, 0.004, VZ0 + 0.004);
   const P = g.attributes.position;
   for (let i = 0; i < P.count; i++) {
-    const x = P.getX(i), u = (x * s) / 0.079;
-    const k = 1 - 0.3 * smoothstep(-0.2, 1, u);
-    P.setY(i, P.getY(i) * k + 0.01 * u);
-    P.setZ(i, P.getZ(i) - 0.018 * Math.max(0, u));
+    const x = P.getX(i), y = P.getY(i), z = P.getZ(i);
+    P.setZ(i, z + visorLift(x, y, smoothstep(VZ0, VZ1, z)));
   }
+  g.deleteAttribute('normal');
   g.computeVertexNormals();
+  return g;
+}
+// mejilla lateral del tablero (s = lado)
+function dashCheek(s) {
+  const pts = [[0.15, 0.04], [0.205, 0.062], [0.222, -0.02], [0.2, -0.085], [0.13, -0.07]].map(([x, y]) => [x * s, y]);
+  return extrude(shapeOf(pts), 0.1, 0.004, -0.106);
+}
+// espejo anguloso: contorno en (u hacia fuera, v arriba), carcasa de carbono y vidrio interior
+const MIRROR_OUT = [[0, 0.036], [0.175, 0.026], [0.2, 0.008], [0.19, -0.03], [0.02, -0.044], [-0.006, -0.02]];
+function mirrorShape(s, k = 1) {
+  const cx = 0.095, cy = -0.003;
+  return shapeOf(MIRROR_OUT.map(([u, v]) => [(cx + (u - cx) * k) * s, cy + (v - cy) * k]));
+}
+function mirrorGlass(s) {
+  const g = new THREE.ShapeGeometry(mirrorShape(s, 0.76), 4);
+  const P = g.attributes.position, U = g.attributes.uv;
+  // cada espejo muestra su mitad de la vista trasera (invertida como un espejo)
+  for (let i = 0; i < U.count; i++) {
+    const u = (P.getX(i) * s + 0.0) / 0.2, v = (P.getY(i) + 0.044) / 0.08;
+    const uu = Math.min(1, Math.max(0, s > 0 ? u : 1 - u));
+    U.setXY(i, s < 0 ? 1 - 0.5 * uu : 0.5 - 0.5 * uu, Math.min(1, Math.max(0, v)));
+  }
   return g;
 }
 const tAtZ = (z) => (Z0 - z) / LEN;
@@ -463,8 +510,6 @@ function sharedMats(envMap) {
     sw: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.45, metalness: 0.05, envMap, envMapIntensity: 0.9 }),
     face: new THREE.MeshStandardMaterial({ map: switchAtlas(), roughness: 0.35, metalness: 0, envMap, envMapIntensity: 0.8 }),
     fiber: makeCarbonSet(),
-    // plastico gris de la consola y los espejos
-    plastic: new THREE.MeshStandardMaterial({ color: 0x5f646b, map: makeGrainTexture(), roughness: 0.5, metalness: 0, envMap, envMapIntensity: 0.85 }),
   };
   return shared;
 }
@@ -475,7 +520,7 @@ function jetskiGeometries(player) {
   const key = player ? 'p' : 'r';
   if (geoCache[key]) return geoCache[key];
   const hull = hullGeometries(player ? 96 : 64);
-  const G = { paint: [], trim: [], metal: [], mirror: [], carbon: [], fiber: [], hw: [], grip: [], pad: [] };
+  const G = { paint: [], trim: [], metal: [], mirror: [], fiber: [], gloss: [], cheek: [], hw: [], grip: [], pad: [] };
   const BLACK = 0x121317, GREY = 0x5a5f66, RAIL = 0x2a2d33;
   G.paint.push({ geo: hull.top }, { geo: hull.side }, { geo: hull.transom });
   G.trim.push({ geo: hull.trim, color: GREY, uvs: [1, 4] });
@@ -506,22 +551,21 @@ function jetskiGeometries(player) {
   // columna de direccion de fibra de carbono bajo el manillar
   const colM = mat([0, 0.86, -0.45], [0.55, 0, 0]);
   G.fiber.push({ geo: rbox(0.2, 0.22, 0.17, 0.035), matrix: colM, uvs: [20, 8] });
-  // tablero: carcasa, visera superior y marco de la pantalla
-  G.carbon.push({ geo: rbox(0.3, 0.1, 0.17, 0.02), matrix: mat([0, 0.86, -0.69], [0.2, 0, 0]), uvs: [4, 2] });
-  G.carbon.push({ geo: rbox(0.35, 0.095, 0.21, 0.022), matrix: mat([0, 0.927, -0.668], [0.32, 0, 0]), uvs: [4, 2] });
-  G.carbon.push({ geo: rbox(0.36, 0.018, 0.12, 0.006), matrix: mat([0, 1.006, -0.692], [0.2, 0, 0]), uvs: [4, 2] });
-  G.trim.push({ geo: rbox(0.262, 0.012, 0.108, 0.006), matrix: mat([0, 0.968, -0.628], [0.32, 0, 0]), color: BLACK });
-  // espejos compactos a los lados del tablero, sobre un pie corto
+  // tablero: carcasa de carbono facetada, bisel negro brillante, visera y mejillas pintadas
+  const DU = [14, 14];
+  G.fiber.push({ geo: extrude(shapeOf(DASH_OUT, 1.03), 0.1, 0.005, -0.108), matrix: DASH, uvs: DU });
+  G.fiber.push({ geo: dashVisor(), matrix: DASH, uvs: DU });
+  const bez = shapeOf(DASH_OUT);
+  bez.holes.push(new THREE.Path(DASH_SCR.map(([x, y]) => new THREE.Vector2(x, y))));
+  G.gloss.push({ geo: extrude(bez, 0.01, 0.0025, -0.0025), matrix: DASH });
   for (const s of [1, -1]) {
-    const gm = mat([0.31 * s, 0.99, -0.74], [0.06, -0.2 * s, 0.07 * s]);
-    G.carbon.push({ geo: mirrorHousing(s), matrix: gm, uvs: [2, 1] });
-    G.trim.push({ geo: rbox(0.158, 0.064, 0.012, 0.005), matrix: compose(gm.clone(), mat([0, 0, 0.026])), color: 0x1d2025 });
-    G.trim.push({ geo: tube([[0.258 * s, 0.872, -0.752], [0.276 * s, 0.92, -0.75], [0.298 * s, 0.972, -0.744]], 0.011, 10, 8), color: BLACK });
-    // vidrio: cada espejo muestra su mitad de la vista trasera (invertida como un espejo)
-    const glass = new THREE.PlaneGeometry(0.136, 0.052);
-    const U = glass.attributes.uv;
-    for (let i = 0; i < U.count; i++) U.setX(i, s < 0 ? 1 - 0.5 * U.getX(i) : 0.5 - 0.5 * U.getX(i));
-    G.mirror.push({ geo: glass, matrix: compose(gm.clone(), mat([0, 0, 0.0325])) });
+    G.cheek.push({ geo: dashCheek(s), matrix: DASH });
+    // espejo: carcasa de carbono con chaflanes, sobre un brazo corto que sale de la mejilla
+    const gm = compose(DASH.clone(), mat([0.196 * s, 0.058, 0.012], [0.62, 0.22 * s, -0.1 * s]));
+    G.fiber.push({ geo: extrude(mirrorShape(s), 0.042, 0.007, -0.042), matrix: gm, uvs: [12, 12] });
+    G.gloss.push({ geo: extrude(mirrorShape(s, 0.9), 0.005, 0.0025, 0.004), matrix: gm });
+    G.gloss.push({ geo: tube([[0.17 * s, 0.02, -0.05], [0.19 * s, 0.045, -0.025], [0.205 * s, 0.055, -0.005]], 0.011, 8, 8), matrix: DASH });
+    G.mirror.push({ geo: mirrorGlass(s), matrix: compose(gm.clone(), mat([0, 0, 0.0118])) });
   }
   // manillar (en el espacio del grupo que gira)
   const B = { hw: [], grip: [], pad: [], sw: [], face: [] };
@@ -563,11 +607,19 @@ function jetskiGeometries(player) {
   B.pad.push({ geo: player ? padGeometry(220, 84) : padGeometry(70, 32) });
   const out = { body: {}, bars: {} };
   out.body.paint = mergeUV(G.paint);
-  out.body.trim = mergeUV(G.trim);
   out.body.metal = mergeUV(G.metal);
   out.body.mirror = mergeUV(G.mirror);
-  out.body.carbon = mergeUV(G.carbon);
   out.body.fiber = mergeUV(G.fiber);
+  if (!player) {
+    // en los rivales el negro piano va con las demas piezas negras y las piñas sin iconos
+    G.trim.push(...G.gloss.map((it) => ({ ...it, color: 0x07080a })));
+    G.gloss.length = 0;
+    B.hw.push(...B.sw);
+    B.sw.length = 0; B.face.length = 0;
+  }
+  out.body.trim = mergeUV(G.trim);
+  out.body.gloss = mergeUV(G.gloss);
+  out.body.cheek = mergeUV(G.cheek);
   out.body.mat = hull.mat;
   out.body.bottom = hull.bottom;
   out.body.seat = seatGeometry();
@@ -600,10 +652,18 @@ export function buildJetski(opts, envMap) {
   const seatMat = new THREE.MeshStandardMaterial({ map: makeSeatTexture(opts.accent ?? cowl, opts.lowTex ? 256 : 512), roughness: 0.55, metalness: 0, envMap, envMapIntensity: 0.6 });
 
   const Gs = jetskiGeometries(!!opts.player);
-  const add = (geo, m, parent = body) => { const o = new THREE.Mesh(geo, m); parent.add(o); return o; };
-  const carbon = opts.hq
-    ? new THREE.MeshPhysicalMaterial({ color: M.plastic.color, map: M.plastic.map, roughness: 0.48, metalness: 0, clearcoat: 0.35, clearcoatRoughness: 0.2, envMap, envMapIntensity: 0.9 })
-    : M.plastic;
+  const add = (geo, m, parent = body) => {
+    const o = new THREE.Mesh(geo, m);
+    if (geo.attributes.position.count) parent.add(o);
+    return o;
+  };
+  // negro piano del bisel de la pantalla, los marcos de los espejos y sus brazos
+  const gloss = opts.hq
+    ? new THREE.MeshPhysicalMaterial({ color: 0x07080a, roughness: 0.2, metalness: 0, clearcoat: 1, clearcoatRoughness: 0.03, envMap, envMapIntensity: 1 })
+    : new THREE.MeshStandardMaterial({ color: 0x07080a, roughness: 0.12, metalness: 0, envMap, envMapIntensity: 1 });
+  // mejillas del tablero con la misma pintura metalica del capó
+  const cheekOpts = { color: cowl, roughness: 0.24, metalness: 0.6, envMap, envMapIntensity: 1 };
+  const cheek = opts.hq ? new THREE.MeshPhysicalMaterial({ ...cheekOpts, clearcoat: 1, clearcoatRoughness: 0.035 }) : new THREE.MeshStandardMaterial(cheekOpts);
   // fibra de carbono barnizada del carenado del manillar y la columna
   const CF = M.fiber;
   const fiberOpts = { map: CF.map, roughnessMap: CF.rough, roughness: 1, metalness: 0.3, envMap, envMapIntensity: 0.85 };
@@ -613,8 +673,9 @@ export function buildJetski(opts, envMap) {
   const hull = add(Gs.body.paint, paint);
   add(Gs.body.trim, M.trim);
   add(Gs.body.metal, M.darkMetal);
-  add(Gs.body.carbon, carbon);
   add(Gs.body.fiber, fiber);
+  add(Gs.body.gloss, gloss);
+  add(Gs.body.cheek, cheek);
   const mirror = add(Gs.body.mirror, M.mirror);
   add(Gs.body.mat, M.mat);
   add(Gs.body.bottom, bottom);
@@ -657,21 +718,34 @@ export function buildJetski(opts, envMap) {
     add(mergeUV(barLeds.map((p) => led(p, 0.0055))), halo, bars).renderOrder = 2;
     const colM = mat([0, 0.86, -0.45], [0.55, 0, 0]);
     const colLeds = [1, -1].map((s) => [[0.078 * s, 0.088, 0.0825], [0.079 * s, 0, 0.0852], [0.078 * s, -0.088, 0.0825]].map((p) => new THREE.Vector3(...p).applyMatrix4(colM)));
-    add(mergeUV(colLeds.map((p) => led(p, 0.0026))), glow);
-    add(mergeUV(colLeds.map((p) => led(p, 0.006))), halo).renderOrder = 2;
     // pantalla TFT viva y tira de estado al pie de la columna
     const screen = makeDashScreen();
     const scrMat = new THREE.MeshBasicMaterial({ map: screen.texture, toneMapped: false });
-    const tft = new THREE.PlaneGeometry(0.246, 0.092);
+    // la pantalla principal tiene la forma octogonal del bisel; ocupa la parte alta del lienzo
+    const tft = new THREE.ShapeGeometry(shapeOf(DASH_SCR, 1.01));
+    {
+      const P = tft.attributes.position, U = tft.attributes.uv;
+      for (let i = 0; i < U.count; i++) U.setXY(i, (P.getX(i) + 0.14) / 0.28, 0.25 + 0.75 * ((P.getY(i) + 0.049) / 0.099));
+    }
     const strip = new THREE.PlaneGeometry(0.11, 0.03);
-    for (const [g, v0, v1] of [[tft, 0.25, 1], [strip, 0, 0.25]]) {
-      const U = g.attributes.uv;
-      for (let i = 0; i < U.count; i++) U.setY(i, v0 + (v1 - v0) * U.getY(i));
+    {
+      const U = strip.attributes.uv;
+      for (let i = 0; i < U.count; i++) U.setY(i, 0.25 * U.getY(i));
     }
     add(mergeUV([
-      { geo: tft, matrix: mat([0, 0.9744, -0.6258], [-1.25, 0, 0]) },
+      { geo: tft, matrix: compose(DASH.clone(), mat([0, 0, 0.0005])) },
       { geo: strip, matrix: compose(colM.clone(), mat([0, -0.055, 0.0875])) },
     ]), scrMat);
+    // tira LED en el lomo de la visera, como un filo de luz sobre el tablero
+    const brow = [];
+    for (let i = 0; i <= 16; i++) {
+      const x = -0.07 + (0.14 * i) / 16;
+      // por debajo del borde superior del tejado (pico en el centro)
+      const y = (Math.abs(x) < 0.055 ? lerp(0.136, 0.128, Math.abs(x) / 0.055) : lerp(0.128, 0.088, (Math.abs(x) - 0.055) / 0.117)) - 0.009;
+      brow.push(new THREE.Vector3(x, y, VZ1 + 0.004 + visorLift(x, y, 1) + 0.0012).applyMatrix4(DASH));
+    }
+    add(mergeUV([...colLeds.map((p) => led(p, 0.0026)), led(brow, 0.0022)]), glow);
+    add(mergeUV([...colLeds.map((p) => led(p, 0.006)), led(brow, 0.0055)]), halo).renderOrder = 2;
     parts.dash = screen;
   } else {
     const rider = new THREE.Mesh(riderGeometry(opts.suit, opts.vest, opts.helmet), new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.6, metalness: 0, envMap, envMapIntensity: 0.5 }));

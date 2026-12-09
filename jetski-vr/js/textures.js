@@ -136,7 +136,9 @@ export function makeBannerTexture(text, bg = '#d7262e', fg = '#ffffff') {
 }
 
 // Pantalla TFT del tablero, viva: velocidad, revoluciones, turbo y posicion.
-// El lienzo tiene dos zonas: arriba la pantalla principal (512 x 192) y abajo la tira de la consola (512 x 64).
+// El lienzo tiene dos zonas: arriba la pantalla principal (512 x 192, octogonal como su bisel)
+// con un LCD central claro y dos medidores angulares de segmentos cian a los lados, y abajo
+// la tira de la consola (512 x 64).
 export function makeDashScreen() {
   const W = 512, H = 256;
   const c = canvas(W, H), g = c.getContext('2d');
@@ -144,39 +146,55 @@ export function makeDashScreen() {
   t.colorSpace = THREE.SRGBColorSpace;
   t.anisotropy = 4;
   let last = '';
-  const arcSeg = (cx, cy, r, a0, a1, n, frac, col) => {
-    for (let i = 0; i < n; i++) {
-      const f = i / n, on = f < frac;
-      const s0 = a0 + (a1 - a0) * f, s1 = a0 + (a1 - a0) * (f + 0.7 / n);
-      g.strokeStyle = on ? col : 'rgba(60,140,190,0.18)';
-      g.beginPath(); g.arc(cx, cy, r, s0, s1); g.stroke();
+  const poly = (pts) => { g.beginPath(); pts.forEach(([x, y], i) => (i ? g.lineTo(x, y) : g.moveTo(x, y))); g.closePath(); };
+  // medidor angular: marco en cuña y barras inclinadas que se encienden segun f (0..1)
+  function gauge(side, f, hot) {
+    const X = (x) => (side < 0 ? x : W - x);
+    g.lineWidth = 2.5; g.strokeStyle = 'rgba(80,210,255,0.85)';
+    poly([[X(158), 22], [X(58), 22], [X(18), 96], [X(58), 170], [X(158), 170], [X(148), 96]].map(([x, y]) => [x, y]));
+    g.stroke();
+    g.lineWidth = 1.5; g.strokeStyle = 'rgba(80,210,255,0.35)';
+    poly([[X(150), 32], [X(64), 32], [X(30), 96], [X(64), 160], [X(150), 160], [X(140), 96]]);
+    g.stroke();
+    const N = 9;
+    for (let i = 0; i < N; i++) {
+      const on = i / N < f - 1e-6;
+      const y0 = 154 - i * 10.5, y1 = y0 - 7;
+      const xa = 70 + Math.abs(i - 4) * 5.5, xb = 136 - Math.abs(i - 4) * 1.5;
+      g.fillStyle = on ? (hot && i >= 7 ? '#ff5a48' : '#3fd8ff') : 'rgba(60,140,190,0.16)';
+      poly([[X(xa), y0], [X(xb), y0], [X(xb - 4), y1], [X(xa - 4), y1]]);
+      g.fill();
     }
-  };
+  }
   function draw({ speed = 0, rpm = 0, turbo = 0, pos = 1, of = 6, lap = 1, laps = 3 } = {}) {
-    const key = `${Math.round(speed)}|${Math.round(rpm * 20)}|${Math.round(turbo * 10)}|${pos}|${lap}`;
+    const key = `${Math.round(speed)}|${Math.round(rpm * 22)}|${Math.round(turbo * 11)}|${pos}|${lap}`;
     if (key === last) return;
     last = key;
     const grd = g.createLinearGradient(0, 0, 0, 192);
-    grd.addColorStop(0, '#081a28'); grd.addColorStop(1, '#020a12');
+    grd.addColorStop(0, '#06182a'); grd.addColorStop(1, '#010810');
     g.fillStyle = grd; g.fillRect(0, 0, W, 192);
-    g.strokeStyle = 'rgba(70,200,255,0.35)'; g.lineWidth = 2;
-    g.strokeRect(6, 6, W - 12, 180);
-    g.lineCap = 'butt';
-    g.lineWidth = 16;
-    arcSeg(110, 120, 78, Math.PI * 0.8, Math.PI * 2.05, 18, rpm, rpm > 0.85 ? '#ff5a48' : '#2fd2ff');
-    g.lineWidth = 16;
-    arcSeg(402, 120, 78, Math.PI * 2.2, Math.PI * 0.95, 14, turbo, '#45f0ff');
+    gauge(-1, rpm, true);
+    gauge(1, turbo, false);
     g.textAlign = 'center'; g.textBaseline = 'middle';
-    g.fillStyle = '#7fe9ff'; g.font = '700 18px system-ui, Arial';
-    g.fillText('RPM', 110, 150); g.fillText('TURBO', 402, 150);
-    g.fillStyle = '#eafcff'; g.font = '800 30px system-ui, Arial';
-    g.fillText(String(Math.round(rpm * 8)), 110, 112);
-    g.fillText(Math.round(turbo * 100) + '%', 402, 112);
-    g.fillStyle = '#ffffff'; g.font = 'italic 900 78px system-ui, Arial';
+    g.fillStyle = '#8eeaff'; g.font = '800 15px system-ui, Arial';
+    g.fillText('RPM', 98, 178); g.fillText('TURBO', W - 98, 178);
+    g.fillStyle = '#eafcff'; g.font = '800 20px system-ui, Arial';
+    g.fillText(String(Math.round(rpm * 8)), 104, 44);
+    g.fillText(Math.round(turbo * 100) + '%', W - 104, 44);
+    // LCD central claro con marco oscuro
+    poly([[184, 24], [328, 24], [344, 40], [344, 154], [328, 170], [184, 170], [168, 154], [168, 40]]);
+    const lcd = g.createLinearGradient(0, 24, 0, 170);
+    lcd.addColorStop(0, '#c9eef2'); lcd.addColorStop(0.55, '#a7dbe2'); lcd.addColorStop(1, '#7fbfca');
+    g.fillStyle = lcd; g.fill();
+    g.lineWidth = 3; g.strokeStyle = '#0b2a3a'; g.stroke();
+    g.fillStyle = 'rgba(10,40,55,0.06)';
+    for (let y = 26; y < 170; y += 3) g.fillRect(170, y, 174, 1);
+    g.fillStyle = '#082233'; g.font = 'italic 900 74px system-ui, Arial';
     g.fillText(String(Math.round(speed)), 256, 92);
-    g.fillStyle = '#5fdcff'; g.font = '700 20px system-ui, Arial';
-    g.fillText('MPH', 256, 146);
-    g.fillStyle = '#2fd2ff'; g.fillRect(196, 20, 120, 6);
+    g.font = '800 17px system-ui, Arial';
+    g.fillText('MPH', 256, 140);
+    g.font = '800 15px system-ui, Arial';
+    g.fillText(`P ${pos}/${of}   ·   ${lap}/${laps}`, 256, 40);
     // tira de la consola
     g.fillStyle = '#020a12'; g.fillRect(0, 192, W, 64);
     g.fillStyle = '#1a8fff'; g.fillRect(8, 200, W - 16, 4);
