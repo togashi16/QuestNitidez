@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { fbm, ridged, smoothstep, clamp, lerp } from './util.js';
 import { makeCanopyTexture, makeSandTexture } from './textures.js';
 
-export function createTerrain(track, quality = 1) {
+export function createTerrain(track, quality = 1, nature = null) {
   const S = 2900;
   const N = quality >= 1 ? 320 : 220;
   const cx = track.center.x, cz = track.center.y;
@@ -104,6 +104,7 @@ export function createTerrain(track, quality = 1) {
   const nor = geo.attributes.normal.array;
   const col = new Float32Array(V * V * 3);
   const forest = new Float32Array(V * V);
+  const rockW = new Float32Array(V * V);
   const white = new THREE.Color(1, 1, 1);
   const cSand = new THREE.Color(0xeadbb0), cWet = new THREE.Color(0xc4ae80), cUnder = new THREE.Color(0xd8c690);
   const cJ1 = new THREE.Color(0x2f6a26), cJ2 = new THREE.Color(0x467f2c), cJ3 = new THREE.Color(0x1f4c1d);
@@ -120,8 +121,8 @@ export function createTerrain(track, quality = 1) {
       tmp.copy(cJ1).lerp(cJ2, n).lerp(cJ3, smoothstep(0.55, 0.9, fbm(x * 0.012, z * 0.012, 3) * 0.5 + 0.5));
       if (h < 4.5) tmp.lerp(cGrass, 0.4);
     }
-    const rocky = smoothstep(0.6, 0.42, ny);
-    if (h > 0.3) tmp.lerp(cRock, rocky);
+    const rocky = smoothstep(0.52, 0.36, ny);
+    if (h > 0.3) { tmp.lerp(cRock, rocky); rockW[k] = rocky; }
     const fw = smoothstep(2.2 + n, 4.8 + n, h) * (1 - rocky * 0.6);
     forest[k] = fw;
     tmp.lerp(white, fw * 0.8);
@@ -130,20 +131,26 @@ export function createTerrain(track, quality = 1) {
   }
   geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
   geo.setAttribute('aForest', new THREE.BufferAttribute(forest, 1));
+  geo.setAttribute('aRock', new THREE.BufferAttribute(rockW, 1));
   const tmat = new THREE.MeshLambertMaterial({ vertexColors: true });
-  const canopy = makeCanopyTexture(), sand = makeSandTexture();
+  const canopy = nature ? nature.canopy : makeCanopyTexture(), sand = nature ? nature.sand : makeSandTexture();
   tmat.onBeforeCompile = (sh) => {
     sh.uniforms.uCanopy = { value: canopy };
     sh.uniforms.uSand = { value: sand };
-    sh.vertexShader = 'attribute float aForest;\nvarying vec3 vWP;\nvarying float vForest;\n' + sh.vertexShader.replace(
-      '#include <begin_vertex>', '#include <begin_vertex>\nvWP = (modelMatrix * vec4(transformed, 1.0)).xyz;\nvForest = aForest;');
-    sh.fragmentShader = 'uniform sampler2D uCanopy;\nuniform sampler2D uSand;\nvarying vec3 vWP;\nvarying float vForest;\n' + sh.fragmentShader.replace(
+    sh.uniforms.uRock = { value: nature ? nature.rock : sand };
+    sh.vertexShader = 'attribute float aForest;\nattribute float aRock;\nvarying vec3 vWP;\nvarying float vForest;\nvarying float vRock;\n' + sh.vertexShader.replace(
+      '#include <begin_vertex>', '#include <begin_vertex>\nvWP = (modelMatrix * vec4(transformed, 1.0)).xyz;\nvForest = aForest;\nvRock = aRock;');
+    sh.fragmentShader = 'uniform sampler2D uCanopy;\nuniform sampler2D uSand;\nuniform sampler2D uRock;\nvarying vec3 vWP;\nvarying float vForest;\nvarying float vRock;\n' + sh.fragmentShader.replace(
       '#include <map_fragment>', `
       vec3 can = texture2D(uCanopy, vWP.xz * 0.019).rgb;
       vec3 can2 = texture2D(uCanopy, vWP.xz * 0.0051 + 0.37).rgb;
-      vec3 canopyC = (can * 0.62 + can2 * 0.5) * 1.35;
-      float sd = texture2D(uSand, vWP.xz * 0.3).r * 1.12;
-      diffuseColor.rgb *= mix(vec3(sd), canopyC, vForest);`);
+      vec3 canopyC = (can * 0.62 + can2 * 0.5) * ${nature ? '1.5' : '1.35'};
+      vec3 sd = ${nature
+        ? '(texture2D(uSand, vWP.xz * 0.21).rgb * 0.6 + texture2D(uSand, vWP.xz * 0.047 + 0.31).rgb * 0.4) * 2.0'
+        : 'vec3(texture2D(uSand, vWP.xz * 0.3).r * 1.12)'};
+      ${nature ? `vec3 rk = (texture2D(uRock, vWP.xz * 0.05).rgb + texture2D(uRock, vec2(vWP.x + vWP.z, vWP.y) * 0.07).rgb) * 1.0;
+      sd = mix(sd, rk * 1.15, smoothstep(0.1, 0.6, vRock));` : ''}
+      diffuseColor.rgb *= mix(sd, canopyC, vForest);`);
   };
   const mesh = new THREE.Mesh(geo, tmat);
   mesh.name = 'terreno';

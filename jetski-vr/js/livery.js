@@ -90,15 +90,30 @@ export function makeLiveryTexture(o, W = 1024) {
     };
     // borda superior en el color oscuro
     poly([[0, 0.9], [1, 0.9], [1, 1.02], [0, 1.02]], side);
-    // franjas centrales del capó
-    poly([[0.6, 0], [0.995, 0], [0.995, 0.1], [0.64, 0.1]], stripe);
-    poly([[0.62, 0.15], [0.98, 0.15], [0.98, 0.185], [0.65, 0.185]], stripe);
+    if (o.deck !== undefined) {
+      // moto del jugador (como la imagen): capó y consola azul marino con el centro de carbono,
+      // filetes cian y bordes blancos
+      const navy = hex(o.deck);
+      poly([[0.46, 0], [1.01, 0], [1.01, 0.7], [0.93, 0.8], [0.7, 0.84], [0.52, 0.8], [0.46, 0.62]], navy);
+      const pat = g.createPattern(carbonTile(Math.max(3, Math.round(W / 512))), 'repeat');
+      poly([[0.49, 0], [1.01, 0], [1.01, 0.22], [0.9, 0.27], [0.68, 0.3], [0.54, 0.28], [0.49, 0.2]], pat);
+      g.strokeStyle = '#3fd6ff'; g.lineWidth = RH * 0.012;
+      const line = (pts) => { g.beginPath(); pts.forEach(([u, v], i) => (i ? g.lineTo(X(u), Y(v)) : g.moveTo(X(u), Y(v)))); g.stroke(); };
+      line([[0.49, 0.2], [0.54, 0.28], [0.68, 0.3], [0.9, 0.27], [1.01, 0.22]]);
+      line([[0.46, 0.62], [0.52, 0.8], [0.7, 0.84], [0.93, 0.8], [1.01, 0.7]]);
+      g.strokeStyle = 'rgba(255,255,255,0.9)'; g.lineWidth = RH * 0.008;
+      line([[0.5, 0.86], [0.7, 0.9], [0.93, 0.86]]);
+    } else {
+      // franjas centrales del capó
+      poly([[0.6, 0], [0.995, 0], [0.995, 0.1], [0.64, 0.1]], stripe);
+      poly([[0.62, 0.15], [0.98, 0.15], [0.98, 0.185], [0.65, 0.185]], stripe);
+    }
     // junta del capó (portón de la guantera)
     g.strokeStyle = 'rgba(10,12,16,0.75)'; g.lineWidth = RH * 0.012;
     g.beginPath();
-    g.moveTo(X(0.66), Y(0)); g.lineTo(X(0.66), Y(0.52));
+    g.moveTo(X(0.66), Y(0.3)); g.lineTo(X(0.66), Y(0.52));
     g.quadraticCurveTo(X(0.67), Y(0.72), X(0.72), Y(0.74));
-    g.lineTo(X(0.9), Y(0.7)); g.quadraticCurveTo(X(0.95), Y(0.62), X(0.955), Y(0.3)); g.lineTo(X(0.955), Y(0));
+    g.lineTo(X(0.9), Y(0.7)); g.quadraticCurveTo(X(0.95), Y(0.62), X(0.955), Y(0.3));
     g.stroke();
     // tomas de aire laterales
     g.fillStyle = '#0b0c0f';
@@ -108,7 +123,7 @@ export function makeLiveryTexture(o, W = 1024) {
     }
     // faros ahumados en la proa con tira LED
     poly([[0.86, 0.36], [0.95, 0.26], [0.975, 0.4], [0.95, 0.62], [0.88, 0.66]], '#16181d');
-    poly([[0.87, 0.6], [0.94, 0.56], [0.95, 0.6], [0.88, 0.64]], stripe);
+    poly([[0.87, 0.6], [0.94, 0.56], [0.95, 0.6], [0.88, 0.64]], o.deck !== undefined ? '#3fd6ff' : stripe);
     // la consola bajo el asiento y la popa
     poly([[0, 0], [0.05, 0], [0.05, 0.92], [0, 0.92]], shade(o.body, 0.92));
   }
@@ -116,6 +131,25 @@ export function makeLiveryTexture(o, W = 1024) {
   t.colorSpace = THREE.SRGBColorSpace;
   t.anisotropy = 8;
   return t;
+}
+
+// baldosa de fibra de carbono en sarga para pintar zonas del canvas
+function carbonTile(tow = 4) {
+  const n = 8, S = n * tow;
+  const c = document.createElement('canvas');
+  c.width = c.height = S;
+  const g = c.getContext('2d');
+  g.fillStyle = '#0c0d10';
+  g.fillRect(0, 0, S, S);
+  for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
+    const warp = ((i + j) & 3) < 2;
+    const x = i * tow, y = j * tow;
+    const grd = warp ? g.createLinearGradient(x, 0, x + tow, 0) : g.createLinearGradient(0, y, 0, y + tow);
+    grd.addColorStop(0, '#111317'); grd.addColorStop(0.55, '#3a3f48'); grd.addColorStop(1, '#101215');
+    g.fillStyle = grd;
+    g.fillRect(x, y, tow, tow);
+  }
+  return c;
 }
 
 function roundRect(g, x, y, w, h, r) {

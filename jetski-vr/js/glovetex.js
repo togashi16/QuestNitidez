@@ -18,8 +18,8 @@ const hexColor = (h) => [((h >> 16) & 255) / 255, ((h >> 8) & 255) / 255, (h & 2
 const mix3 = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
 
 const C = {
-  black: hexColor(0x16171b), lycra: hexColor(0x111215), suede: hexColor(0x232428), patch: hexColor(0x2c2d32),
-  silicone: hexColor(0x0a0a0b), white: hexColor(0xe6eaf0), blue: hexColor(0x1d56e6), stitch: hexColor(0x80868f),
+  black: hexColor(0x1a1c21), lycra: hexColor(0x1b2558), suede: hexColor(0x26282d), patch: hexColor(0x2c2d32),
+  silicone: hexColor(0x0a0a0b), white: hexColor(0xc3c9d2), blue: hexColor(0x2453c9), stitch: hexColor(0x80868f),
   stitchW: hexColor(0xb4bcc7), pipe: hexColor(0x0d0e10),
 };
 

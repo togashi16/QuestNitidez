@@ -91,26 +91,40 @@ export function makeFoamTexture(size = 256) {
   return t;
 }
 
+// Fibra de carbono en sarga 2x2: cada mecha pasa por encima de dos y por debajo de dos,
+// desplazada una por fila, con el brillo cilindrico de cada mecha.
 export function makeCarbonTexture() {
-  const c = canvas(128, 128), g = c.getContext('2d');
-  g.fillStyle = '#15171b';
-  g.fillRect(0, 0, 128, 128);
-  const s = 8;
-  for (let y = 0; y < 128; y += s) {
-    for (let x = 0; x < 128; x += s) {
-      const odd = ((x + y) / s) % 2;
-      const grd = odd ? g.createLinearGradient(x, y, x + s, y) : g.createLinearGradient(x, y, x, y + s);
-      grd.addColorStop(0, '#1d2026');
-      grd.addColorStop(0.5, '#3a3f48');
-      grd.addColorStop(1, '#1a1c21');
+  const S = 256, n = 16, w = S / n;
+  const c = canvas(S, S), g = c.getContext('2d');
+  g.fillStyle = '#0b0c0f';
+  g.fillRect(0, 0, S, S);
+  for (let j = 0; j < n; j++) {
+    for (let i = 0; i < n; i++) {
+      const warp = ((i + j) & 3) < 2;
+      const x = i * w, y = j * w;
+      const grd = warp ? g.createLinearGradient(x, 0, x + w, 0) : g.createLinearGradient(0, y, 0, y + w);
+      const k = 0.85 + 0.3 * (((i * 7 + j * 13) % 5) / 4);
+      const hi = Math.round(58 * k), mid = Math.round(34 * k);
+      grd.addColorStop(0, '#101216');
+      grd.addColorStop(0.35, `rgb(${mid},${mid + 3},${mid + 8})`);
+      grd.addColorStop(0.55, `rgb(${hi},${hi + 4},${hi + 10})`);
+      grd.addColorStop(1, '#0e1013');
       g.fillStyle = grd;
-      g.fillRect(x + 0.5, y + 0.5, s - 1, s - 1);
+      g.fillRect(x + 0.5, y + 0.5, w - 1, w - 1);
+      // fibras finas a lo largo de la mecha
+      g.strokeStyle = 'rgba(0,0,0,0.25)';
+      g.lineWidth = 0.6;
+      g.beginPath();
+      for (let f = 2; f < w; f += 3) {
+        if (warp) { g.moveTo(x + f, y + 1); g.lineTo(x + f, y + w - 1); } else { g.moveTo(x + 1, y + f); g.lineTo(x + w - 1, y + f); }
+      }
+      g.stroke();
     }
   }
   const t = new THREE.CanvasTexture(c);
   t.wrapS = t.wrapT = THREE.RepeatWrapping;
-  t.repeat.set(3, 3);
   t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = 8;
   return t;
 }
 
@@ -158,31 +172,58 @@ export function makeBannerTexture(text, bg = '#d7262e', fg = '#ffffff') {
   return t;
 }
 
-export function makeDashTexture() {
-  const c = canvas(256, 128), g = c.getContext('2d');
-  const grd = g.createLinearGradient(0, 0, 0, 128);
-  grd.addColorStop(0, '#0b2533');
-  grd.addColorStop(1, '#04121b');
-  g.fillStyle = grd;
-  g.fillRect(0, 0, 256, 128);
-  g.strokeStyle = '#38d6ff';
-  g.lineWidth = 4;
-  g.beginPath();
-  g.arc(64, 70, 40, Math.PI * 0.8, Math.PI * 2.2);
-  g.stroke();
-  g.beginPath();
-  g.arc(192, 70, 40, Math.PI * 0.8, Math.PI * 2.2);
-  g.stroke();
-  g.fillStyle = '#7fe9ff';
-  g.font = 'bold 22px system-ui, Arial';
-  g.textAlign = 'center';
-  g.fillText('RPM', 64, 78);
-  g.fillText('FUEL', 192, 78);
-  g.fillStyle = '#38d6ff';
-  g.fillRect(100, 20, 56, 8);
+// Pantalla TFT del tablero, viva: velocidad, revoluciones, turbo y posicion.
+// El lienzo tiene dos zonas: arriba la pantalla principal (512 x 192) y abajo la tira de la consola (512 x 64).
+export function makeDashScreen() {
+  const W = 512, H = 256;
+  const c = canvas(W, H), g = c.getContext('2d');
   const t = new THREE.CanvasTexture(c);
   t.colorSpace = THREE.SRGBColorSpace;
-  return t;
+  t.anisotropy = 4;
+  let last = '';
+  const arcSeg = (cx, cy, r, a0, a1, n, frac, col) => {
+    for (let i = 0; i < n; i++) {
+      const f = i / n, on = f < frac;
+      const s0 = a0 + (a1 - a0) * f, s1 = a0 + (a1 - a0) * (f + 0.7 / n);
+      g.strokeStyle = on ? col : 'rgba(60,140,190,0.18)';
+      g.beginPath(); g.arc(cx, cy, r, s0, s1); g.stroke();
+    }
+  };
+  function draw({ speed = 0, rpm = 0, turbo = 0, pos = 1, of = 6, lap = 1, laps = 3 } = {}) {
+    const key = `${Math.round(speed)}|${Math.round(rpm * 20)}|${Math.round(turbo * 10)}|${pos}|${lap}`;
+    if (key === last) return;
+    last = key;
+    const grd = g.createLinearGradient(0, 0, 0, 192);
+    grd.addColorStop(0, '#081a28'); grd.addColorStop(1, '#020a12');
+    g.fillStyle = grd; g.fillRect(0, 0, W, 192);
+    g.strokeStyle = 'rgba(70,200,255,0.35)'; g.lineWidth = 2;
+    g.strokeRect(6, 6, W - 12, 180);
+    g.lineCap = 'butt';
+    g.lineWidth = 16;
+    arcSeg(110, 120, 78, Math.PI * 0.8, Math.PI * 2.05, 18, rpm, rpm > 0.85 ? '#ff5a48' : '#2fd2ff');
+    g.lineWidth = 16;
+    arcSeg(402, 120, 78, Math.PI * 2.2, Math.PI * 0.95, 14, turbo, '#45f0ff');
+    g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.fillStyle = '#7fe9ff'; g.font = '700 18px system-ui, Arial';
+    g.fillText('RPM', 110, 150); g.fillText('TURBO', 402, 150);
+    g.fillStyle = '#eafcff'; g.font = '800 30px system-ui, Arial';
+    g.fillText(String(Math.round(rpm * 8)), 110, 112);
+    g.fillText(Math.round(turbo * 100) + '%', 402, 112);
+    g.fillStyle = '#ffffff'; g.font = 'italic 900 78px system-ui, Arial';
+    g.fillText(String(Math.round(speed)), 256, 92);
+    g.fillStyle = '#5fdcff'; g.font = '700 20px system-ui, Arial';
+    g.fillText('MPH', 256, 146);
+    g.fillStyle = '#2fd2ff'; g.fillRect(196, 20, 120, 6);
+    // tira de la consola
+    g.fillStyle = '#020a12'; g.fillRect(0, 192, W, 64);
+    g.fillStyle = '#1a8fff'; g.fillRect(8, 200, W - 16, 4);
+    g.fillStyle = '#9ff1ff'; g.font = '800 30px system-ui, Arial';
+    g.fillText(`P ${pos}/${of}`, 120, 230);
+    g.fillText(`VUELTA ${lap}/${laps}`, 360, 230);
+    t.needsUpdate = true;
+  }
+  draw();
+  return { texture: t, draw };
 }
 
 // Copas de arboles vistas desde arriba (selva densa), repetible. Se usa como detalle del terreno.

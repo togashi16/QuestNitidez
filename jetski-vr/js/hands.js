@@ -223,10 +223,21 @@ export async function createGloveHand(side, kind, envMap) {
   // piezas duras del guante: se construyen colgadas de los huesos y luego se hornean
   // en una sola malla con piel rigida (un hueso por pieza) que comparte el esqueleto
   const C = (color) => ({ color: new THREE.Color(color) });
-  const parts = { shellMat: C(0x2c3038), tpuMat: C(0x15171b), whiteMat: C(0xe9edf3), blueMat: C(0x2156d8), sleeveMat: C(0x1d3f9e) };
+  const parts = {
+    shellMat: C(0x17191d), tpuMat: C(0x15171b), whiteMat: C(0x1a1c20), blueMat: C(0xc3c9d2), sleeveMat: C(0x2a4fb8),
+    cuffMat: C(0x2453c9), watchMat: C(0x101114),
+  };
   addArmor(h, parts, s);
-  addCuff(h, parts, s, kind === 'bar');
-  const armor = bakeRigidParts(h, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.5, metalness: 0.04, envMap, envMapIntensity: 0.5 }));
+  const cuff = addCuff(h, parts, s, kind === 'bar');
+  // reloj en la muñeca izquierda (la caja se hornea, la pantalla se añade luego con su propio material)
+  const watchAt = new THREE.Vector3(cuff.cx, cuff.cy + cuff.ry * 1.2 + 0.0045, cuff.z0 + 0.04);
+  if (s < 0) {
+    const wb = new THREE.Mesh(new THREE.SphereGeometry(1, 18, 10), parts.watchMat);
+    wb.scale.set(0.0165, 0.0056, 0.0195);
+    wb.position.copy(watchAt);
+    cuff.group.add(wb);
+  }
+  const armor = bakeRigidParts(h, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.42, metalness: 0.06, envMap, envMapIntensity: 0.6 }));
 
   // direccion del antebrazo (eje +Z de la muñeca) en el grip space
   group.updateMatrixWorld(true);
@@ -237,7 +248,42 @@ export async function createGloveHand(side, kind, envMap) {
     armor,
   };
   api.setGrip(1, 1);
+  if (s < 0) {
+    const w = makeWatchFace();
+    const scr = new THREE.Mesh(new THREE.PlaneGeometry(0.023, 0.027), new THREE.MeshBasicMaterial({ map: w.texture, toneMapped: false }));
+    scr.rotation.x = -Math.PI / 2;
+    scr.position.copy(watchAt).add(new THREE.Vector3(0, 0.0058, 0));
+    B.wrist.add(scr);
+    api.setWatch = w.draw;
+  }
   return api;
+}
+
+// esfera del reloj: posicion en carrera y tiempo
+function makeWatchFace() {
+  const c = document.createElement('canvas');
+  c.width = 96; c.height = 112;
+  const g = c.getContext('2d');
+  const texture = new THREE.CanvasTexture(c);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  let last = '';
+  function draw(pos = 1, of = 6, time = 0) {
+    const s = Math.floor(time);
+    const key = `${pos}|${of}|${s}`;
+    if (key === last) return;
+    last = key;
+    g.fillStyle = '#04121c'; g.fillRect(0, 0, 96, 112);
+    g.strokeStyle = '#2fd2ff'; g.lineWidth = 5;
+    g.beginPath(); g.arc(48, 56, 40, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * (1 - (pos - 1) / Math.max(1, of - 1)) * 0.999); g.stroke();
+    g.fillStyle = '#ffffff'; g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.font = 'italic 900 40px system-ui, Arial';
+    g.fillText(`P${pos}`, 48, 50);
+    g.fillStyle = '#8fefff'; g.font = '700 17px system-ui, Arial';
+    g.fillText(`${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`, 48, 82);
+    texture.needsUpdate = true;
+  }
+  draw();
+  return { texture, draw };
 }
 
 // Protector de nudillos (carcasa de carbono) y almohadillas TPU en las falanges.
@@ -347,7 +393,7 @@ function addCuff(h, P, s, withSleeve) {
     return m;
   };
   const z0 = zmax - 0.022;
-  tube(z0, z0 + 0.075, 1.09, 1.16, P.tpuMat);
+  tube(z0, z0 + 0.075, 1.09, 1.16, P.cuffMat);
   // ribete del borde
   const rim = new THREE.Mesh(new THREE.TorusGeometry(1, 0.06, 6, 28), P.tpuMat);
   rim.scale.set(rx * 1.09, ry * 1.09, rx * 1.09);
@@ -368,7 +414,7 @@ function addCuff(h, P, s, withSleeve) {
     // manga del traje de neopreno hacia el codo
     tube(z0 + 0.07, z0 + 0.5, 1.14, 1.9, P.sleeveMat, 24);
   }
-  return group;
+  return { group, cx, cy, rx, ry, z0 };
 }
 
 // Hornea los hijos (no huesos) de cada hueso en una SkinnedMesh rigida que comparte el esqueleto.

@@ -4,6 +4,7 @@ import { rng, fbm, mergeGeometries, mat, smoothstep, clamp, smoothNormals } from
 import { makeWindowsTexture, makeBannerTexture } from './textures.js';
 import { waveHeight } from './waves.js';
 import { GATE_HALF } from './track.js';
+import { palmGeometries, jungleTreeGeometry as photoTreeGeometry, bushGeometry, rockGeometry as photoRockGeometry, foliageMaterial, barkMaterial, rockMaterial } from './vegetation.js';
 
 const UP = new THREE.Vector3(0, 1, 0);
 
@@ -116,7 +117,7 @@ function buoyGeometry(top, band) {
 }
 
 // ---------- colocacion ----------
-export function createProps({ scene, terrain, track, quality, renderer }) {
+export function createProps({ scene, terrain, track, quality, renderer, nature = null }) {
   const R = rng(1234);
   const colliders = [];
   const { x0, z0, S } = terrain.bounds;
@@ -139,18 +140,52 @@ export function createProps({ scene, terrain, track, quality, renderer }) {
     const x = isl.x + Math.cos(a) * r, z = isl.z + Math.sin(a) * r;
     palmPts.push([x, terrain.heightAt(x, z), z]);
   }
-  const palms = new THREE.InstancedMesh(palmGeometry(), new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }), palmPts.length);
-  palmPts.forEach(([x, h, z], i) => {
-    dummy.position.set(x, h - 0.2, z);
-    dummy.rotation.set((R() - 0.5) * 0.12, R() * Math.PI * 2, (R() - 0.5) * 0.12);
-    const s = 0.8 + R() * 0.55;
-    dummy.scale.set(s, s * (0.9 + R() * 0.3), s);
-    dummy.updateMatrix();
-    palms.setMatrixAt(i, dummy.matrix);
-    palms.setColorAt(i, tint.setRGB(0.85 + R() * 0.3, 0.88 + R() * 0.25, 0.8 + R() * 0.2));
-  });
-  palms.name = 'palmeras';
-  scene.add(palms);
+  const aToC = !!renderer?.getContext().getContextAttributes()?.antialias;
+  const leafMat = nature ? foliageMaterial(nature, aToC) : null;
+  if (nature) {
+    // cocoteros fotograficos: tres variantes, cada una con tronco y copa instanciados, inclinados hacia el mar
+    const barkMat = barkMaterial(nature);
+    const lite = quality < 1;
+    const variants = [palmGeometries(11, lite), palmGeometries(23, lite), palmGeometries(37, lite)];
+    const buckets = variants.map(() => []);
+    palmPts.forEach((p, i) => buckets[i % variants.length].push(p));
+    variants.forEach((v, k) => {
+      const list = buckets[k];
+      const tm = new THREE.InstancedMesh(v.trunk, barkMat, list.length);
+      const cm = new THREE.InstancedMesh(v.crown, leafMat, list.length);
+      list.forEach(([x, h, z], i) => {
+        const n = terrain.normalAt(x, z);
+        const hl = Math.hypot(n.x, n.z);
+        const yaw = hl > 0.015 ? Math.atan2(-n.z, n.x) + (R() - 0.5) * 1.3 : R() * Math.PI * 2;
+        dummy.position.set(x, h - 0.15, z);
+        dummy.rotation.set(0, yaw, 0);
+        const s = 0.82 + R() * 0.42;
+        dummy.scale.set(s, s * (0.88 + R() * 0.26), s);
+        dummy.updateMatrix();
+        tm.setMatrixAt(i, dummy.matrix);
+        cm.setMatrixAt(i, dummy.matrix);
+        { const g = 0.85 + R() * 0.3; tm.setColorAt(i, tint.setRGB(g, g * (0.96 + R() * 0.06), g * (0.9 + R() * 0.1))); }
+        cm.setColorAt(i, tint.setRGB(0.86 + R() * 0.22, 0.9 + R() * 0.16, 0.8 + R() * 0.25));
+      });
+      tm.computeBoundingSphere();
+      cm.computeBoundingSphere();
+      tm.name = cm.name = 'palmeras';
+      scene.add(tm, cm);
+    });
+  } else {
+    const palms = new THREE.InstancedMesh(palmGeometry(), new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }), palmPts.length);
+    palmPts.forEach(([x, h, z], i) => {
+      dummy.position.set(x, h - 0.2, z);
+      dummy.rotation.set((R() - 0.5) * 0.12, R() * Math.PI * 2, (R() - 0.5) * 0.12);
+      const s = 0.8 + R() * 0.55;
+      dummy.scale.set(s, s * (0.9 + R() * 0.3), s);
+      dummy.updateMatrix();
+      palms.setMatrixAt(i, dummy.matrix);
+      palms.setColorAt(i, tint.setRGB(0.85 + R() * 0.3, 0.88 + R() * 0.25, 0.8 + R() * 0.2));
+    });
+    palms.name = 'palmeras';
+    scene.add(palms);
+  }
 
   // --- selva ---
   const treePts = [];
@@ -167,8 +202,8 @@ export function createProps({ scene, terrain, track, quality, renderer }) {
     treePts.push([x, h, z]);
   }
   // en bloques de 3x3 para que la camara descarte los que no ve
-  const treeGeo = jungleTreeGeometry(1);
-  const treeMat = new THREE.MeshLambertMaterial({ vertexColors: true });
+  const treeGeo = nature ? photoTreeGeometry(5, quality < 1) : jungleTreeGeometry(1);
+  const treeMat = nature ? leafMat : new THREE.MeshLambertMaterial({ vertexColors: true });
   const cells = new Map();
   for (const p of treePts) {
     const key = Math.min(2, Math.max(0, Math.floor((p[0] - cx + 1250) / 834))) * 3 + Math.min(2, Math.max(0, Math.floor((p[2] - cz + 1250) / 834)));
@@ -184,15 +219,42 @@ export function createProps({ scene, terrain, track, quality, renderer }) {
       dummy.scale.set(s, s * (0.8 + R() * 0.5), s);
       dummy.updateMatrix();
       trees.setMatrixAt(i, dummy.matrix);
-      trees.setColorAt(i, tint.setRGB(0.75 + R() * 0.45, 0.85 + R() * 0.3, 0.65 + R() * 0.35));
+      if (nature) { const k = 0.82 + R() * 0.36, y = R() * 0.22; trees.setColorAt(i, tint.setRGB(k * (0.88 + y), k * (0.96 + y * 0.3), k * (0.82 - y * 0.3))); }
+      else trees.setColorAt(i, tint.setRGB(0.75 + R() * 0.45, 0.85 + R() * 0.3, 0.65 + R() * 0.35));
     });
     trees.computeBoundingSphere();
     trees.name = 'selva';
     scene.add(trees);
   }
 
+  // --- matas bajas entre la playa y la selva ---
+  if (nature) {
+    const bushPts = [];
+    for (let tries = 0; tries < 60000 && bushPts.length < 460 * quality; tries++) {
+      const x = cx + (R() - 0.5) * 1600, z = cz + (R() - 0.5) * 1600;
+      const h = terrain.heightAt(x, z), c = terrain.coastAt(x, z);
+      if (h < 1.1 || h > 10 || c < 3 || c > 90) continue;
+      if (terrain.normalAt(x, z).y < 0.8) continue;
+      bushPts.push([x, h, z]);
+    }
+    const bushes = new THREE.InstancedMesh(bushGeometry(3), leafMat, bushPts.length);
+    bushPts.forEach(([x, h, z], i) => {
+      dummy.position.set(x, h, z);
+      dummy.rotation.set(0, R() * Math.PI * 2, 0);
+      const s = 0.7 + R() * 0.9;
+      dummy.scale.set(s, s * (0.8 + R() * 0.5), s);
+      dummy.updateMatrix();
+      bushes.setMatrixAt(i, dummy.matrix);
+      const k = 0.85 + R() * 0.3;
+      bushes.setColorAt(i, tint.setRGB(k * 0.95, k, k * 0.85));
+    });
+    bushes.computeBoundingSphere();
+    bushes.name = 'matas';
+    scene.add(bushes);
+  }
+
   // --- rocas ---
-  const rockGeo = rockGeometry(3.3);
+  const rockGeo = nature ? photoRockGeometry(3.3) : rockGeometry(3.3);
   const rockPts = [];
   for (let tries = 0; tries < 60000 && rockPts.length < 230; tries++) {
     const x = cx + (R() - 0.5) * 1600, z = cz + (R() - 0.5) * 1600;
@@ -214,7 +276,7 @@ export function createProps({ scene, terrain, track, quality, renderer }) {
       }
     }
   }
-  const rocks = new THREE.InstancedMesh(rockGeo, new THREE.MeshLambertMaterial({ vertexColors: true }), rockPts.length);
+  const rocks = new THREE.InstancedMesh(rockGeo, nature ? rockMaterial(nature) : new THREE.MeshLambertMaterial({ vertexColors: true }), rockPts.length);
   rockPts.forEach(([x, h, z, s], i) => {
     dummy.position.set(x, Math.min(h, 0.5) - s * 0.25, z);
     dummy.rotation.set(R() * 0.5, R() * Math.PI * 2, R() * 0.5);
@@ -224,6 +286,7 @@ export function createProps({ scene, terrain, track, quality, renderer }) {
     { const v = 0.8 + R() * 0.4; rocks.setColorAt(i, tint.setRGB(v, v * (0.95 + R() * 0.08), v * (0.9 + R() * 0.1))); }
     if (h < 0.5) colliders.push({ x, z, r: s * 1.05 });
   });
+  rocks.computeBoundingSphere();
   rocks.name = 'rocas';
   scene.add(rocks);
 

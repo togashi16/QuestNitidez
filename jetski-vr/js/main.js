@@ -8,6 +8,7 @@ import { createTrack, GATE_HALF } from './track.js';
 import { createTerrain } from './terrain.js';
 import { createWater } from './water.js';
 import { createProps } from './props.js';
+import { loadNatureTextures } from './vegetation.js';
 import { buildJetski, buildPlayerRider, gloveGeometry, EYE, GRIP_X, GRIP_Y, GRIP_Z } from './jetski.js';
 import { createGloveHand, mountOnBar } from './hands.js';
 import { Craft, collideCrafts, LAPS } from './craft.js';
@@ -18,7 +19,7 @@ import { createAudio } from './audio.js';
 import { createInput } from './input.js';
 
 const PAGES_URL = 'https://togashi16.github.io/QuestNitidez/';
-const FLAT_EYE = new THREE.Vector3(0, -0.22, -0.13), FLAT_PITCH = -0.25;
+const FLAT_EYE = new THREE.Vector3(0, -0.14, -0.08), FLAT_PITCH = -0.36;
 const $ = (id) => document.getElementById(id);
 const ui = {
   loading: $('loading'), progress: $('progress'), menu: $('menu'), vrBtn: $('btn-vr'), playBtn: $('btn-play'),
@@ -67,8 +68,11 @@ async function boot() {
   await say('Trazando el circuito de boyas…');
   const track = createTrack();
 
+  await say('Descargando hojas, cortezas y rocas…');
+  const nature = await loadNatureTextures(renderer).catch((e) => { console.warn('Sin texturas de naturaleza:', e); return null; });
+
   await say('Levantando la isla…');
-  const terrain = createTerrain(track, quality);
+  const terrain = createTerrain(track, quality, nature);
   scene.add(terrain.mesh);
 
   await say('Llenando el océano…');
@@ -79,7 +83,7 @@ async function boot() {
   scene.add(water.mesh);
 
   await say('Plantando palmeras y llenando las gradas…');
-  const props = createProps({ scene, terrain, track, quality, renderer });
+  const props = createProps({ scene, terrain, track, quality, renderer, nature });
 
   await say('Preparando las motos de agua…');
   const RIVALS = [
@@ -90,7 +94,7 @@ async function boot() {
     { name: 'Bruno', number: '58', stripe: 0xff8a2a, side: 0x2a1c10, suit: 0x2c241d, vest: 0xff8a2a, helmet: 0x111111, color: '#ffa04a', skill: 0.945 },
   ];
   const crafts = [];
-  const playerParts = buildJetski({ body: 0xf4f6f8, stripe: 0x2b5cff, side: 0x15171c, bottom: 0x23262d, player: true, number: '07', hq: quality >= 1, lowTex: quality < 1 }, envMap);
+  const playerParts = buildJetski({ body: 0xf4f6f8, stripe: 0x2b5cff, side: 0x15171c, deck: 0x1b2a6e, bottom: 0x23262d, player: true, number: '07', hq: quality >= 1, lowTex: quality < 1 }, envMap);
   const playerRider = buildPlayerRider(envMap);
   playerRider.visible = false;
   playerParts.body.add(playerRider);
@@ -108,6 +112,18 @@ async function boot() {
     scene.add(parts.root);
   });
   const rivals = crafts.slice(1);
+
+  // espejos retrovisores con la vista trasera real (calidad alta); en Quest reflejan el cielo
+  let mirrorView = null;
+  if (quality >= 1 && playerParts.mirror) {
+    const rt = new THREE.WebGLRenderTarget(512, 112, { type: THREE.HalfFloatType });
+    const cam = new THREE.PerspectiveCamera(24, 512 / 112, 0.3, 2500);
+    cam.position.set(0, 1.24, -0.6);
+    cam.rotation.set(-0.05, Math.PI, 0);
+    playerParts.body.add(cam);
+    playerParts.mirror.material = new THREE.MeshBasicMaterial({ map: rt.texture, color: 0xd6dbe2 });
+    mirrorView = { rt, cam, n: 0 };
+  }
 
   // HUD y camara del jugador
   const hud = createHUD(track);
@@ -658,6 +674,14 @@ async function boot() {
         mode: state.mode === 'free' ? 'free' : 'race',
         dots: crafts.map((c) => ({ x: c.x, z: c.z, color: c.color, player: c.isPlayer })),
       });
+      // pantalla del tablero y reloj del guante izquierdo
+      const pos = st.indexOf(player) + 1;
+      playerParts.dash?.draw({
+        speed: player.speed * 2.237, rpm: clamp(0.12 + Math.abs(player.speed) / 34 * 0.7 + player.throttle * 0.18, 0, 1),
+        turbo: player.turbo, pos, of: crafts.length, lap: Math.min(player.lap, LAPS), laps: LAPS,
+      });
+      barHands.left?.setWatch?.(pos, crafts.length, state.mode === 'race' ? state.raceTime : 0);
+      handsVR.left?.setWatch?.(pos, crafts.length, state.mode === 'race' ? state.raceTime : 0);
     }
     hud.update(dt);
 
@@ -669,6 +693,16 @@ async function boot() {
     if (xr && session && session.renderState.baseLayer) viewH.set(0, session.renderState.baseLayer.framebufferHeight);
     else renderer.getDrawingBufferSize(viewH).set(0, viewH.y);
     spray.uniforms.uViewH.value = viewH.y;
+
+    // vista trasera para los espejos (en fotogramas alternos y solo en primera persona)
+    if (mirrorView && state.cam === 'fp' && (mirrorView.n++ & 1) === 0) {
+      const xrOn = renderer.xr.enabled, prev = renderer.getRenderTarget();
+      renderer.xr.enabled = false;
+      renderer.setRenderTarget(mirrorView.rt);
+      renderer.render(scene, mirrorView.cam);
+      renderer.setRenderTarget(prev);
+      renderer.xr.enabled = xrOn;
+    }
 
     renderer.render(scene, camera);
   }
