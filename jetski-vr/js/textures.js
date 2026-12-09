@@ -91,43 +91,6 @@ export function makeFoamTexture(size = 256) {
   return t;
 }
 
-// Fibra de carbono en sarga 2x2: cada mecha pasa por encima de dos y por debajo de dos,
-// desplazada una por fila, con el brillo cilindrico de cada mecha.
-export function makeCarbonTexture() {
-  const S = 256, n = 16, w = S / n;
-  const c = canvas(S, S), g = c.getContext('2d');
-  g.fillStyle = '#0b0c0f';
-  g.fillRect(0, 0, S, S);
-  for (let j = 0; j < n; j++) {
-    for (let i = 0; i < n; i++) {
-      const warp = ((i + j) & 3) < 2;
-      const x = i * w, y = j * w;
-      const grd = warp ? g.createLinearGradient(x, 0, x + w, 0) : g.createLinearGradient(0, y, 0, y + w);
-      const k = 0.85 + 0.3 * (((i * 7 + j * 13) % 5) / 4);
-      const hi = Math.round(58 * k), mid = Math.round(34 * k);
-      grd.addColorStop(0, '#101216');
-      grd.addColorStop(0.35, `rgb(${mid},${mid + 3},${mid + 8})`);
-      grd.addColorStop(0.55, `rgb(${hi},${hi + 4},${hi + 10})`);
-      grd.addColorStop(1, '#0e1013');
-      g.fillStyle = grd;
-      g.fillRect(x + 0.5, y + 0.5, w - 1, w - 1);
-      // fibras finas a lo largo de la mecha
-      g.strokeStyle = 'rgba(0,0,0,0.25)';
-      g.lineWidth = 0.6;
-      g.beginPath();
-      for (let f = 2; f < w; f += 3) {
-        if (warp) { g.moveTo(x + f, y + 1); g.lineTo(x + f, y + w - 1); } else { g.moveTo(x + 1, y + f); g.lineTo(x + w - 1, y + f); }
-      }
-      g.stroke();
-    }
-  }
-  const t = new THREE.CanvasTexture(c);
-  t.wrapS = t.wrapT = THREE.RepeatWrapping;
-  t.colorSpace = THREE.SRGBColorSpace;
-  t.anisotropy = 8;
-  return t;
-}
-
 export function makeWindowsTexture() {
   const c = canvas(256, 256), g = c.getContext('2d');
   g.fillStyle = '#f3f1ea';
@@ -277,4 +240,50 @@ export function makeSandTexture(size = 256) {
   t.wrapS = t.wrapT = THREE.RepeatWrapping;
   t.colorSpace = THREE.NoColorSpace;
   return t;
+}
+
+// Juego completo de fibra de carbono en sarga 2x2 para el manillar: color, rugosidad por mecha
+// (las mechas en un sentido brillan mas que en el otro, por eso el tejido "cambia" con la luz)
+// y relieve cilindrico de cada mecha bajo el barniz.
+let carbonSet = null;
+export function makeCarbonSet() {
+  if (carbonSet) return carbonSet;
+  const S = 256, n = 16, w = S / n;
+  const col = canvas(S, S).getContext('2d');
+  const rough = canvas(S, S).getContext('2d');
+  const nrm = canvas(S, S).getContext('2d');
+  const ci = col.createImageData(S, S), ri = rough.createImageData(S, S), ni = nrm.createImageData(S, S);
+  for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
+    const i = Math.floor(x / w), j = Math.floor(y / w);
+    const warp = ((i + j) & 3) < 2;
+    // posicion a traves de la mecha (0..1) y a lo largo de ella
+    const across = warp ? (x % w) / w : (y % w) / w;
+    const along = warp ? (y % w) / w : (x % w) / w;
+    const bulge = Math.sin(Math.PI * across);
+    const k = 0.85 + 0.3 * (((i * 7 + j * 13) % 5) / 4);
+    const fib = 0.9 + 0.1 * Math.sin(across * Math.PI * 9 + along * 0.6);
+    const v = (10 + 30 * bulge * bulge) * k * fib;
+    const o = (y * S + x) * 4;
+    ci.data[o] = v; ci.data[o + 1] = v * 1.05 + 1; ci.data[o + 2] = v * 1.15 + 3; ci.data[o + 3] = 255;
+    // rugosidad (canal G): mechas verticales mas lisas, bordes de mecha mas asperos
+    const r = (warp ? 0.3 : 0.5) + 0.18 * (1 - bulge);
+    ri.data[o] = 255; ri.data[o + 1] = Math.round(r * 255); ri.data[o + 2] = 0; ri.data[o + 3] = 255;
+    // normal: cada mecha es un cilindro; se hunde en los cruces (extremos a lo largo)
+    const d = Math.cos(Math.PI * across) * 0.7;
+    const e = Math.cos(Math.PI * along) * 0.25 * (along < 0.15 || along > 0.85 ? 1 : 0.3);
+    const nx = warp ? -d : -e, ny = warp ? -e : -d;
+    const nz = Math.sqrt(Math.max(0, 1 - nx * nx - ny * ny));
+    ni.data[o] = Math.round((nx * 0.5 + 0.5) * 255); ni.data[o + 1] = Math.round((ny * 0.5 + 0.5) * 255);
+    ni.data[o + 2] = Math.round((nz * 0.5 + 0.5) * 255); ni.data[o + 3] = 255;
+  }
+  col.putImageData(ci, 0, 0); rough.putImageData(ri, 0, 0); nrm.putImageData(ni, 0, 0);
+  const mk = (g, srgb) => {
+    const t = new THREE.CanvasTexture(g.canvas);
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+    t.anisotropy = 8;
+    return t;
+  };
+  carbonSet = { map: mk(col, true), rough: mk(rough, false), normal: mk(nrm, false) };
+  return carbonSet;
 }

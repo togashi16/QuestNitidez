@@ -6,7 +6,7 @@
 // el entorno real capturado en un cubo dinamico.
 import * as THREE from 'three';
 import { mergeGeometries, mat, smoothstep, lerp } from './util.js';
-import { makeDashScreen } from './textures.js';
+import { makeDashScreen, makeCarbonSet } from './textures.js';
 import { makeLivery, makeMatTexture, makeSeatTexture, makeGripTexture, makeGrainTexture } from './livery.js';
 
 const DECK = 0.5;
@@ -254,56 +254,96 @@ const rbox = (w, h, d, r) => {
 };
 const compose = (...ms) => ms.reduce((a, b) => a.multiply(b), new THREE.Matrix4());
 
-// ---------- consola de carreras (como en la imagen de referencia) ----------
-// Carenado del manillar de fibra de carbono: loft a lo largo del manillar con una seccion
-// superelíptica que crece hacia el centro, donde sobresale hacia el piloto con una barbilla.
-const POD_X = 0.222;
-function podSection(x) {
-  const c = Math.min(1, Math.abs(x) / POD_X), k = 1 - c * c;
+// ---------- manillar de carreras (como la imagen de referencia) ----------
+// Carenado de fibra de carbono a lo largo del manillar: seccion superelíptica casi
+// cuadrada e inclinada hacia el piloto, mas gruesa en el centro, con una barbilla que baja
+// hacia la columna. En el centro sobresale un escudo facetado que envuelve el lomo y la
+// cara trasera; a cada lado del escudo corre una ranura con una tira LED que baja recta y
+// se cierra hacia el centro abajo.
+const PAD_X = 0.2;
+const PAD_TILT = 0.32;
+const PHI_T = Math.PI * 0.66, PHI_B = -Math.PI * 0.1;
+function padSection(x) {
+  const c = Math.min(1, Math.abs(x) / PAD_X);
+  const k = 1 - smoothstep(0.12, 0.55, c);
+  const end = 1 - 0.16 * smoothstep(0.86, 1, c);
   return {
-    yc: 0.004 + 0.012 * k, zc: -0.004 + 0.026 * k,
-    a: 0.034 + 0.032 * Math.pow(k, 0.8), b: 0.024 + 0.022 * (1 - Math.pow(c, 1.6)),
-    chin: 0.03 * Math.pow(Math.max(0, 1 - c * 2.2), 2),
+    yc: 0.006 + 0.006 * k - 0.01 * smoothstep(0.55, 1, c), zc: 0.006 + 0.014 * k,
+    a: (0.05 + 0.016 * k) * end, b: (0.037 + 0.009 * k) * end,
+    chin: 0.03 * Math.pow(1 - smoothstep(0, 0.34, c), 1.5),
   };
 }
-// phi = 0 hacia el piloto (+z), pi/2 arriba, pi adelante, 3pi/2 abajo
-function podPoint(x, phi, out = new THREE.Vector3()) {
-  const s = podSection(x);
-  const e = (v) => Math.sign(v) * Math.pow(Math.abs(v), 2 / 2.6);
-  const cs = Math.cos(phi), sn = Math.sin(phi);
-  let y = s.yc + s.b * e(sn);
-  const z = s.zc + s.a * e(cs);
-  if (sn < 0) y -= s.chin * Math.pow(-sn, 1.5);
-  // cresta central sobre el lomo
-  y += 0.007 * Math.max(0, sn) * Math.exp(-Math.pow(x / 0.035, 2));
-  return out.set(x, y, z);
+// semiancho del escudo segun p (0 = arriba delante .. 1 = abajo hacia el piloto)
+const shieldW = (p) => (p < 0.42 ? lerp(0.05, 0.062, smoothstep(0, 0.42, p)) : lerp(0.062, 0.024, smoothstep(0.42, 1, p)));
+const LED_GAP = 0.0065;
+// relieve del escudo y de las ranuras de los LED
+function padRelief(x, phi) {
+  const p = (PHI_T - phi) / (PHI_T - PHI_B);
+  const ep = smoothstep(-0.07, 0, p) * smoothstep(1.07, 1, p);
+  if (ep <= 0) return 0;
+  const ax = Math.abs(x), w = shieldW(Math.min(1, Math.max(0, p)));
+  const inside = smoothstep(w + 0.0028, w - 0.0012, ax) * ep;
+  // dos facetas con arista en el eje y un frente que cae hacia la punta inferior
+  const h = 0.0095 + 0.0035 * (1 - ax / w) - 0.0045 * smoothstep(0.55, 1, p);
+  const groove = Math.exp(-Math.pow((ax - (w + LED_GAP)) / 0.0032, 2)) * ep;
+  return inside * h - 0.0028 * groove * (1 - inside);
 }
-function podGeometry() {
-  const NX = 44, NA = 36, T = 0.035;
+// phi = 0 hacia el piloto (+z), pi/2 arriba, pi adelante, 3pi/2 abajo (antes de inclinar)
+const _c = new THREE.Vector3();
+function padPoint(x, phi, relief = true, out = new THREE.Vector3()) {
+  const s = padSection(x);
+  const e = (v) => Math.sign(v) * Math.pow(Math.abs(v), 2 / 4.4);
+  const cs = Math.cos(phi), sn = Math.sin(phi);
+  let y = s.b * e(sn);
+  let z = s.a * e(cs);
+  if (sn < 0) y -= s.chin * Math.pow(-sn, 1.4) * smoothstep(-0.2, 0.6, -cs + 0.4);
+  if (relief) {
+    const d = padRelief(x, phi);
+    if (d) { const l = Math.hypot(y, z) || 1; y += (y / l) * d; z += (z / l) * d; }
+  }
+  // inclinacion de la seccion: el lomo mira hacia el piloto
+  const ct = Math.cos(PAD_TILT), st = Math.sin(PAD_TILT);
+  return out.set(x, s.yc + y * ct + z * st, s.zc - y * st + z * ct);
+}
+function padGeometry(NX, NA) {
+  const T = 0.05;
   const pos = [], uv = [], idx = [];
   const p = new THREE.Vector3(), q = new THREE.Vector3();
   for (let i = 0; i <= NX; i++) {
-    const x = -POD_X + (2 * POD_X * i) / NX;
+    // mas columnas cerca del escudo para que sus aristas salgan nitidas
+    const u = -1 + (2 * i) / NX;
+    const x = Math.sign(u) * PAD_X * (0.55 * Math.abs(u) + 0.45 * Math.pow(Math.abs(u), 2.2));
     let arc = 0;
     for (let j = 0; j <= NA; j++) {
       const phi = -Math.PI / 2 + (j / NA) * Math.PI * 2;
-      podPoint(x, phi, p);
+      padPoint(x, phi, true, p);
       if (j) arc += p.distanceTo(q);
       q.copy(p);
       pos.push(p.x, p.y, p.z);
-      uv.push((x + POD_X) / T, arc / T);
+      uv.push((x + PAD_X) / T, arc / T);
     }
   }
   for (let i = 0; i < NX; i++) for (let j = 0; j < NA; j++) {
     const a = i * (NA + 1) + j, b = a + NA + 1;
     idx.push(a, b, a + 1, a + 1, b, b + 1);
   }
+  // tapas de los extremos (quedan dentro de las piñas, pero cierran la pieza)
+  for (const end of [0, NX]) {
+    const base = pos.length / 3;
+    const x = pos[end * (NA + 1) * 3];
+    padPoint(x, 0, false, _c);
+    const s = padSection(x);
+    pos.push(x, s.yc, s.zc); uv.push(0, 0);
+    for (let j = 0; j < NA; j++) {
+      const a = end * (NA + 1) + j;
+      if (end === 0) idx.push(base, a, a + 1); else idx.push(base, a + 1, a);
+    }
+  }
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
   g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
   g.setIndex(idx);
   g.computeVertexNormals();
-  // soldar la normal de la costura inferior
   const n = g.attributes.normal;
   for (let i = 0; i <= NX; i++) {
     const a = i * (NA + 1), b = a + NA;
@@ -311,6 +351,62 @@ function podGeometry() {
     const l = Math.hypot(x, y, z) || 1;
     n.setXYZ(a, x / l, y / l, z / l); n.setXYZ(b, x / l, y / l, z / l);
   }
+  return g;
+}
+// recorrido de la tira LED de cada lado, metida en su ranura
+function padLedPoints(s, lift = 0.0016) {
+  const pts = [];
+  const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
+  for (let k = 0; k <= 28; k++) {
+    const p = -0.02 + (k / 28) * 1.02;
+    const phi = lerp(PHI_T, PHI_B, p);
+    const x = s * (shieldW(Math.min(1, Math.max(0, p))) + LED_GAP);
+    padPoint(x, phi, true, a);
+    // normal aproximada de la superficie para levantar la tira
+    padPoint(x, phi + 0.02, true, b);
+    padPoint(x + 0.002, phi, true, c);
+    const nrm = b.sub(a).cross(c.sub(a)).normalize();
+    if (nrm.dot(new THREE.Vector3(0, Math.sin(phi), Math.cos(phi))) < 0) nrm.negate();
+    pts.push(a.clone().addScaledVector(nrm, lift));
+  }
+  return pts;
+}
+// Iconos de los botones de las piñas (atlas de 4 x 2 celdas).
+let switchTex = null;
+function switchAtlas() {
+  if (switchTex) return switchTex;
+  const C = 64, cv = document.createElement('canvas');
+  cv.width = C * 4; cv.height = C * 2;
+  const g = cv.getContext('2d');
+  const cells = [['#c81d24', 'power'], ['#2b2f36', 'up'], ['#2b2f36', 'down'], ['#2b2f36', 'mode'], ['#1c6fd1', 'cruise'], ['#2b2f36', 'turbo'], ['#2b2f36', 'horn'], ['#3a3f48', 'dot']];
+  cells.forEach(([bg, icon], i) => {
+    const x0 = (i % 4) * C, y0 = Math.floor(i / 4) * C;
+    const grd = g.createLinearGradient(0, y0, 0, y0 + C);
+    grd.addColorStop(0, bg); grd.addColorStop(1, '#0b0c0f');
+    g.fillStyle = bg; g.fillRect(x0, y0, C, C);
+    g.fillStyle = grd; g.globalAlpha = 0.45; g.fillRect(x0, y0, C, C); g.globalAlpha = 1;
+    g.strokeStyle = 'rgba(255,255,255,0.18)'; g.lineWidth = 3; g.strokeRect(x0 + 3, y0 + 3, C - 6, C - 6);
+    g.strokeStyle = '#f2f5f8'; g.fillStyle = '#f2f5f8'; g.lineWidth = 5; g.lineCap = 'round';
+    const cx = x0 + C / 2, cy = y0 + C / 2;
+    g.beginPath();
+    if (icon === 'power') { g.arc(cx, cy + 2, 14, -Math.PI * 0.3, Math.PI * 1.3); g.moveTo(cx, cy - 16); g.lineTo(cx, cy); g.stroke(); }
+    if (icon === 'up' || icon === 'down') { const d = icon === 'up' ? -1 : 1; g.moveTo(cx - 13, cy - 6 * d); g.lineTo(cx, cy + 8 * d); g.lineTo(cx + 13, cy - 6 * d); g.closePath(); g.fill(); }
+    if (icon === 'mode') { g.font = '900 30px Arial'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText('M', cx, cy + 1); }
+    if (icon === 'cruise') { g.arc(cx, cy + 4, 14, Math.PI, Math.PI * 2); g.moveTo(cx, cy + 4); g.lineTo(cx + 9, cy - 5); g.stroke(); }
+    if (icon === 'turbo') { g.moveTo(cx + 4, cy - 18); g.lineTo(cx - 9, cy + 3); g.lineTo(cx + 1, cy + 3); g.lineTo(cx - 4, cy + 18); g.lineTo(cx + 10, cy - 4); g.lineTo(cx, cy - 4); g.closePath(); g.fill(); }
+    if (icon === 'horn') { g.moveTo(cx - 14, cy - 6); g.lineTo(cx - 6, cy - 6); g.lineTo(cx + 8, cy - 14); g.lineTo(cx + 8, cy + 14); g.lineTo(cx - 6, cy + 6); g.lineTo(cx - 14, cy + 6); g.closePath(); g.fill(); }
+    if (icon === 'dot') { g.arc(cx, cy, 8, 0, Math.PI * 2); g.fill(); }
+  });
+  switchTex = new THREE.CanvasTexture(cv);
+  switchTex.colorSpace = THREE.SRGBColorSpace;
+  switchTex.anisotropy = 4;
+  return switchTex;
+}
+// cara de un boton con su icono del atlas
+function switchFace(w, h, cell) {
+  const g = new THREE.PlaneGeometry(w, h);
+  const U = g.attributes.uv, cu = (cell % 4) / 4, cv = 1 - (Math.floor(cell / 4) + 1) / 2;
+  for (let i = 0; i < U.count; i++) U.setXY(i, cu + U.getX(i) * 0.25, cv + U.getY(i) * 0.5);
   return g;
 }
 // carcasa del espejo: caja angulosa que se estrecha hacia fuera
@@ -363,7 +459,11 @@ function sharedMats(envMap) {
     grip: new THREE.MeshStandardMaterial({ map: makeGripTexture(), roughness: 0.85, metalness: 0, envMap, envMapIntensity: 0.3 }),
     mirror: new THREE.MeshStandardMaterial({ color: 0x8e99a6, metalness: 1, roughness: 0.02, envMap, envMapIntensity: 1 }),
     glass: new THREE.MeshStandardMaterial({ color: 0x0a0c10, roughness: 0.08, metalness: 0.3, envMap, envMapIntensity: 1.2 }),
-    // plastico gris de la consola, el carenado del manillar y los espejos
+    // carcasas negras satinadas de las piñas de mandos y caras de los botones con iconos
+    sw: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.45, metalness: 0.05, envMap, envMapIntensity: 0.9 }),
+    face: new THREE.MeshStandardMaterial({ map: switchAtlas(), roughness: 0.35, metalness: 0, envMap, envMapIntensity: 0.8 }),
+    fiber: makeCarbonSet(),
+    // plastico gris de la consola y los espejos
     plastic: new THREE.MeshStandardMaterial({ color: 0x5f646b, map: makeGrainTexture(), roughness: 0.5, metalness: 0, envMap, envMapIntensity: 0.85 }),
   };
   return shared;
@@ -375,7 +475,7 @@ function jetskiGeometries(player) {
   const key = player ? 'p' : 'r';
   if (geoCache[key]) return geoCache[key];
   const hull = hullGeometries(player ? 96 : 64);
-  const G = { paint: [], trim: [], metal: [], mirror: [], carbon: [], hw: [], grip: [], pad: [] };
+  const G = { paint: [], trim: [], metal: [], mirror: [], carbon: [], fiber: [], hw: [], grip: [], pad: [] };
   const BLACK = 0x121317, GREY = 0x5a5f66, RAIL = 0x2a2d33;
   G.paint.push({ geo: hull.top }, { geo: hull.side }, { geo: hull.transom });
   G.trim.push({ geo: hull.trim, color: GREY, uvs: [1, 4] });
@@ -403,9 +503,9 @@ function jetskiGeometries(player) {
     { geo: new THREE.BoxGeometry(0.36, 0.012, 0.42), matrix: mat([0, keelY(0.04) + 0.006, 1.38]) },
     { geo: new THREE.TorusGeometry(0.03, 0.007, 8, 16), matrix: mat([0, 0.33, -1.78]) },
   );
-  // columna de direccion gris angulosa
+  // columna de direccion de fibra de carbono bajo el manillar
   const colM = mat([0, 0.86, -0.45], [0.55, 0, 0]);
-  G.carbon.push({ geo: rbox(0.2, 0.22, 0.17, 0.035), matrix: colM, uvs: [4, 2] });
+  G.fiber.push({ geo: rbox(0.2, 0.22, 0.17, 0.035), matrix: colM, uvs: [20, 8] });
   // tablero: carcasa, visera superior y marco de la pantalla
   G.carbon.push({ geo: rbox(0.3, 0.1, 0.17, 0.02), matrix: mat([0, 0.86, -0.69], [0.2, 0, 0]), uvs: [4, 2] });
   G.carbon.push({ geo: rbox(0.35, 0.095, 0.21, 0.022), matrix: mat([0, 0.927, -0.668], [0.32, 0, 0]), uvs: [4, 2] });
@@ -424,7 +524,7 @@ function jetskiGeometries(player) {
     G.mirror.push({ geo: glass, matrix: compose(gm.clone(), mat([0, 0, 0.0325])) });
   }
   // manillar (en el espacio del grupo que gira)
-  const B = { hw: [], grip: [], pad: [] };
+  const B = { hw: [], grip: [], pad: [], sw: [], face: [] };
   const XE = GRIP_X + 0.075, GL = 0.135;
   const BAR = 0x1a1c21;
   B.hw.push({ geo: tube([[-XE, 0, 0], [-GRIP_X, 0, 0], [-0.25, 0, 0], [-0.15, -0.028, 0.018], [0, -0.035, 0.022], [0.15, -0.028, 0.018], [0.25, 0, 0], [GRIP_X, 0, 0], [XE, 0, 0]], 0.0125, 60, 12), color: BAR });
@@ -437,38 +537,45 @@ function jetskiGeometries(player) {
   }
   prof.push(new THREE.Vector2(0.012, GL));
   const gripGeo = new THREE.LatheGeometry(prof, 20);
-  const HX = GRIP_X - GL / 2 - 0.04;
+  // piñas de mandos grandes entre el carenado y los puños, con la cara de botones
+  // inclinada hacia el piloto
+  const HX = GRIP_X - GL / 2 - 0.042, HW = 0.07, HD = 0.1;
   for (const s of [1, -1]) {
     B.grip.push({ geo: gripGeo, matrix: mat([(GRIP_X - GL / 2 + 0.005) * s, 0, 0], [0, 0, -Math.PI / 2 * s]) });
     B.hw.push({ geo: new THREE.CylinderGeometry(0.019, 0.019, 0.014, 16), matrix: mat([(XE - 0.004) * s, 0, 0], [0, 0, Math.PI / 2]), color: 0x2b2f36 });
-    // piña de mandos
-    B.hw.push({ geo: rbox(0.056, 0.062, 0.084, 0.02), matrix: mat([HX * s, 0.008, -0.004], [0.12, 0, 0]), color: BLACK });
+    const Hm = mat([HX * s, 0.006, 0.006], [-0.3, 0, 0]);
+    B.sw.push({ geo: rbox(HW, 0.07, HD, 0.013), matrix: Hm, color: 0x141519 });
+    // junta de las dos mitades de la carcasa y abrazadera al manillar
+    B.sw.push({ geo: rbox(HW + 0.002, 0.004, HD + 0.002, 0.002), matrix: compose(Hm.clone(), mat([0, -0.008, 0])), color: 0x050607 });
+    B.sw.push({ geo: new THREE.CylinderGeometry(0.017, 0.017, 0.012, 16), matrix: mat([(HX + HW / 2 + 0.004) * s, 0, 0], [0, 0, Math.PI / 2]), color: 0x1d2025 });
+    // botones: cuerpo en relieve y cara con icono [x hacia fuera, y, ancho, alto, celda]
+    const layout = s > 0
+      ? [[0.014, 0.012, 0.024, 0.02, 0], [-0.016, 0.017, 0.016, 0.014, 5], [-0.016, -0.001, 0.016, 0.014, 3], [0, -0.023, 0.03, 0.012, 4]]
+      : [[0.014, 0.017, 0.018, 0.013, 1], [0.014, 0.001, 0.018, 0.013, 2], [-0.014, 0.01, 0.016, 0.016, 6], [-0.014, -0.01, 0.012, 0.012, 7], [0.006, -0.024, 0.03, 0.01, 0]];
+    for (const [bx, by, bw, bh, cell] of layout) {
+      const x = -bx * s;
+      B.sw.push({ geo: rbox(bw, bh, 0.008, 0.0024), matrix: compose(Hm.clone(), mat([x, by, HD / 2 + 0.0015])), color: 0x0c0d10 });
+      B.face.push({ geo: switchFace(bw - 0.0028, bh - 0.0028, cell), matrix: compose(Hm.clone(), mat([x, by, HD / 2 + 0.0058])) });
+    }
     // gatillo del acelerador (derecha) y de freno/marcha atras (izquierda)
     B.hw.push({ geo: tube([[(GRIP_X - 0.06) * s, -0.004, -0.012], [(GRIP_X - 0.02) * s, -0.022, -0.04], [(GRIP_X + 0.03) * s, -0.03, -0.046]], 0.0055, 16, 6), color: 0x2b2f36 });
   }
-  const btn = (x, y, z, color, r = 0.0085, tilt = 0.7) => B.hw.push({ geo: new THREE.CylinderGeometry(r, r * 1.05, 0.01, 16), matrix: mat([x, y, z], [tilt, 0, 0]), color });
-  // derecha: arranque/paro rojo grande, modo y turbo
-  btn(HX - 0.004, 0.04, 0.008, 0xd8262a, 0.0115);
-  btn(HX + 0.014, 0.03, 0.026, 0x8b939f, 0.0068);
-  btn(HX - 0.016, 0.028, 0.03, 0x8b939f, 0.0058);
-  // izquierda: tres pulsadores y un balancín
-  btn(-HX - 0.012, 0.04, 0.006, 0x8b939f, 0.0072);
-  btn(-HX + 0.01, 0.04, 0.006, 0x8b939f, 0.0072);
-  btn(-HX, 0.029, 0.028, 0x5d636d, 0.0066);
-  B.hw.push({ geo: rbox(0.03, 0.009, 0.014, 0.004), matrix: mat([-HX, 0.018, 0.04], [0.9, 0, 0]), color: 0x3a3f48 });
-  B.pad.push({ geo: podGeometry() });
+  B.pad.push({ geo: player ? padGeometry(220, 84) : padGeometry(70, 32) });
   const out = { body: {}, bars: {} };
   out.body.paint = mergeUV(G.paint);
   out.body.trim = mergeUV(G.trim);
   out.body.metal = mergeUV(G.metal);
   out.body.mirror = mergeUV(G.mirror);
   out.body.carbon = mergeUV(G.carbon);
+  out.body.fiber = mergeUV(G.fiber);
   out.body.mat = hull.mat;
   out.body.bottom = hull.bottom;
   out.body.seat = seatGeometry();
   out.bars.hw = mergeUV(B.hw);
   out.bars.grip = mergeUV(B.grip);
   out.bars.pad = mergeUV(B.pad);
+  out.bars.sw = mergeUV(B.sw);
+  out.bars.face = mergeUV(B.face);
   geoCache[key] = out;
   return out;
 }
@@ -497,10 +604,17 @@ export function buildJetski(opts, envMap) {
   const carbon = opts.hq
     ? new THREE.MeshPhysicalMaterial({ color: M.plastic.color, map: M.plastic.map, roughness: 0.48, metalness: 0, clearcoat: 0.35, clearcoatRoughness: 0.2, envMap, envMapIntensity: 0.9 })
     : M.plastic;
+  // fibra de carbono barnizada del carenado del manillar y la columna
+  const CF = M.fiber;
+  const fiberOpts = { map: CF.map, roughnessMap: CF.rough, roughness: 1, metalness: 0.3, envMap, envMapIntensity: 0.85 };
+  const fiber = opts.hq
+    ? new THREE.MeshPhysicalMaterial({ ...fiberOpts, normalMap: CF.normal, normalScale: new THREE.Vector2(0.45, 0.45), clearcoat: 1, clearcoatRoughness: 0.03 })
+    : new THREE.MeshStandardMaterial({ ...fiberOpts, roughness: 0.75, normalMap: CF.normal, normalScale: new THREE.Vector2(0.3, 0.3) });
   const hull = add(Gs.body.paint, paint);
   add(Gs.body.trim, M.trim);
   add(Gs.body.metal, M.darkMetal);
   add(Gs.body.carbon, carbon);
+  add(Gs.body.fiber, fiber);
   const mirror = add(Gs.body.mirror, M.mirror);
   add(Gs.body.mat, M.mat);
   add(Gs.body.bottom, bottom);
@@ -512,7 +626,9 @@ export function buildJetski(opts, envMap) {
   body.add(bars);
   add(Gs.bars.hw, M.hw, bars);
   add(Gs.bars.grip, M.grip, bars);
-  add(Gs.bars.pad, carbon, bars);
+  add(Gs.bars.pad, fiber, bars);
+  add(Gs.bars.sw, M.sw, bars);
+  add(Gs.bars.face, M.face, bars);
 
   const parts = { root, body, bars, hull, paint, mirror };
 
@@ -531,7 +647,18 @@ export function buildJetski(opts, envMap) {
   }
 
   if (opts.player) {
+    // tiras LED cian: marco del escudo del manillar y cantos de la columna. Cada tira es un
+    // nucleo brillante con un halo aditivo que imita el resplandor del difusor
+    const glow = new THREE.MeshBasicMaterial({ color: 0x7fecff, toneMapped: false });
+    const halo = new THREE.MeshBasicMaterial({ color: 0x1fb6ff, transparent: true, opacity: 0.32, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false });
+    const led = (pts, r) => ({ geo: new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), Math.max(8, pts.length * 3), r, 6, false) });
+    const barLeds = [padLedPoints(1), padLedPoints(-1)];
+    add(mergeUV(barLeds.map((p) => led(p, 0.0022))), glow, bars);
+    add(mergeUV(barLeds.map((p) => led(p, 0.0055))), halo, bars).renderOrder = 2;
     const colM = mat([0, 0.86, -0.45], [0.55, 0, 0]);
+    const colLeds = [1, -1].map((s) => [[0.078 * s, 0.088, 0.0825], [0.079 * s, 0, 0.0852], [0.078 * s, -0.088, 0.0825]].map((p) => new THREE.Vector3(...p).applyMatrix4(colM)));
+    add(mergeUV(colLeds.map((p) => led(p, 0.0026))), glow);
+    add(mergeUV(colLeds.map((p) => led(p, 0.006))), halo).renderOrder = 2;
     // pantalla TFT viva y tira de estado al pie de la columna
     const screen = makeDashScreen();
     const scrMat = new THREE.MeshBasicMaterial({ map: screen.texture, toneMapped: false });
