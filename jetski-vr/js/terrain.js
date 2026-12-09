@@ -150,7 +150,9 @@ export function createTerrain(track, quality = 1, nature = null) {
         : 'vec3(texture2D(uSand, vWP.xz * 0.3).r * 1.12)'};
       ${nature ? `vec3 rk = (texture2D(uRock, vWP.xz * 0.05).rgb + texture2D(uRock, vec2(vWP.x + vWP.z, vWP.y) * 0.07).rgb) * 1.0;
       sd = mix(sd, rk * 1.15, smoothstep(0.1, 0.6, vRock));` : ''}
-      diffuseColor.rgb *= mix(sd, canopyC, vForest);`);
+      diffuseColor.rgb *= mix(sd, canopyC, vForest);
+      // arena mojada junto a la orilla: mas oscura y saturada
+      diffuseColor.rgb *= mix(vec3(1.0), vec3(0.62, 0.6, 0.56), smoothstep(0.75, 0.05, vWP.y) * smoothstep(-0.5, 0.0, vWP.y) * (1.0 - vForest));`);
   };
   const mesh = new THREE.Mesh(geo, tmat);
   mesh.name = 'terreno';
@@ -169,6 +171,13 @@ export function createTerrain(track, quality = 1, nature = null) {
   depthTex.minFilter = THREE.LinearFilter;
   depthTex.needsUpdate = true;
 
+  const forestAt = (x, z) => {
+    const fx = clamp((x - x0) / step, 0, N - 0.001), fz = clamp((z - z0) / step, 0, N - 0.001);
+    const i = Math.floor(fx), j = Math.floor(fz), u = fx - i, v = fz - j;
+    const a = forest[j * V + i], b = forest[j * V + i + 1], c = forest[(j + 1) * V + i], d = forest[(j + 1) * V + i + 1];
+    return lerp(lerp(a, b, u), lerp(c, d, u), v);
+  };
+
   const normalAt = (x, z) => {
     const e = 2;
     const hx = heightAt(x + e, z) - heightAt(x - e, z);
@@ -177,7 +186,7 @@ export function createTerrain(track, quality = 1, nature = null) {
   };
 
   return {
-    mesh, heightAt, coastAt, normalAt, depthTex,
+    mesh, heightAt, coastAt, normalAt, forestAt, depthTex,
     rect: new THREE.Vector4(x0, z0, S, 0),
     bounds: { x0, z0, S }, islet: ISLET,
   };

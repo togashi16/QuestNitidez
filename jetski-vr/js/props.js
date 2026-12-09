@@ -524,5 +524,7 @@ export function createProps({ scene, terrain, track, quality, renderer, nature =
     lights.forEach((l, k) => l.material.color.setHex(go ? 0x22ff55 : k < n ? 0xff2020 : 0x330000));
   }
 
-  return { colliders, updateBuoys, setLights, buoyList };
+  // copas de las palmeras para el campo de alturas del trazado de rayos
+  const canopy = palmPts.map(([x, h, z]) => ({ x, z, top: h + 9, r: 3.8 }));
+  return { colliders, updateBuoys, setLights, buoyList, canopy };
 }

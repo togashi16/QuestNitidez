@@ -2,7 +2,9 @@
 import * as THREE from 'three';
 import { clamp, damp, rng, srgbVec, smoothstep } from './util.js';
 import { sea, syncWaveUniforms, waveHeight } from './waves.js';
-import { makeWaterNormalMap, makeFoamTexture } from './textures.js';
+import { makeFoamTexture } from './textures.js';
+import { makeOceanMaps } from './ocean.js';
+import { createHeightField, bakeSunSky, applyBakedLight, bakeTopView } from './raytrace.js';
 import { createSky, createSkyDome, SUN_DIR } from './sky.js';
 import { createTrack, GATE_HALF } from './track.js';
 import { createTerrain } from './terrain.js';
@@ -41,6 +43,8 @@ async function boot() {
   renderer.setSize(innerWidth, innerHeight);
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.05;
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFShadowMap;
   renderer.xr.enabled = true;
   renderer.xr.setReferenceSpaceType('local');
   renderer.xr.setFramebufferScaleFactor(1.0);
@@ -55,7 +59,15 @@ async function boot() {
   const hemi = new THREE.HemisphereLight(0xcfe8ff, 0x5f7f4a, 1.25);
   const sun = new THREE.DirectionalLight(0xfff0d8, 2.5);
   sun.position.copy(SUN_DIR).multiplyScalar(100);
-  scene.add(hemi, sun);
+  // sombras dinamicas del sol: la moto, el piloto y los guantes (en calidad alta tambien los rivales cercanos)
+  const SHADOW_R = quality >= 1 ? 16 : 3.2;
+  sun.castShadow = true;
+  sun.shadow.mapSize.set(quality >= 1 ? 2048 : 1024, quality >= 1 ? 2048 : 1024);
+  Object.assign(sun.shadow.camera, { left: -SHADOW_R, right: SHADOW_R, top: SHADOW_R, bottom: -SHADOW_R, near: 1, far: 80 });
+  sun.shadow.camera.updateProjectionMatrix();
+  sun.shadow.bias = -0.0004;
+  sun.shadow.normalBias = 0.012;
+  scene.add(hemi, sun, sun.target);
 
   await say('Pintando el cielo tropical…');
   const sky = createSky(renderer);
@@ -75,15 +87,29 @@ async function boot() {
   const terrain = createTerrain(track, quality, nature);
   scene.add(terrain.mesh);
 
-  await say('Llenando el océano…');
-  const water = createWater({
-    skyTex: sky.texture, normalMap: makeWaterNormalMap(), foamTex: makeFoamTexture(), depthTex: terrain.depthTex,
-    depthRect: terrain.rect, sunDir: SUN_DIR, fogColor: fogSrgb, fogDensity: FOG_D, quality,
-  });
-  scene.add(water.mesh);
-
   await say('Plantando palmeras y llenando las gradas…');
   const props = createProps({ scene, terrain, track, quality, renderer, nature });
+
+  // trazado de rayos de la luz: sombras de las colinas y luz del cielo para todo el paisaje
+  await say('Trazando rayos de sol sobre la isla…');
+  const hf = createHeightField(terrain, quality >= 1 ? 512 : 384, props.canopy);
+  const islandLight = bakeSunSky(renderer, hf, SUN_DIR, quality >= 1 ? 512 : 384);
+  scene.traverse((o) => {
+    if (!o.isMesh || o === dome) return;
+    const m = o.material;
+    if (m && (m.isMeshLambertMaterial || m.isMeshPhongMaterial)) applyBakedLight(m, islandLight, { translucent: m.alphaTest > 0 });
+  });
+
+  await say('Llenando el océano…');
+  const ocean = makeOceanMaps(quality >= 1 ? 512 : 256);
+  const foamTex = makeFoamTexture();
+  const water = createWater({
+    skyTex: sky.texture, normalMap: ocean.normal, causTex: ocean.caustics, foamTex, hf, light: islandLight,
+    sunDir: SUN_DIR, fogColor: fogSrgb, fogDensity: FOG_D, quality,
+  });
+  scene.add(water.mesh);
+  // vista cenital iluminada de la isla para los reflejos y el fondo que traza el agua
+  water.uniforms.uAlb.value = bakeTopView(renderer, scene, hf.rect, quality >= 1 ? 1024 : 512, [water.mesh, dome]);
 
   await say('Preparando las motos de agua…');
   const RIVALS = [
@@ -112,6 +138,9 @@ async function boot() {
     scene.add(parts.root);
   });
   const rivals = crafts.slice(1);
+  const hullCol = new THREE.Color(), riderCol = new THREE.Color();
+  water.setCraftColors(0, hullCol.set(0xf4f6f8).lerp(new THREE.Color(0x1b2a6e), 0.25), riderCol.set(0x2a54b8));
+  RIVALS.forEach((r, i) => water.setCraftColors(i + 1, hullCol.set(0xf6f6f6).lerp(new THREE.Color(r.stripe), 0.22), riderCol.set(r.vest).lerp(new THREE.Color(r.suit), 0.4)));
 
   // espejos retrovisores con la vista trasera real (calidad alta); en Quest reflejan el cielo
   let mirrorView = null;
@@ -185,8 +214,20 @@ async function boot() {
     grips.push(grip);
   }
 
-  const spray = createSpray(fogSrgb, FOG_D, isQuest ? 3000 : 4200);
-  scene.add(spray.points);
+  const spray = createSpray({ fogColor: fogSrgb, fogDensity: FOG_D, skyTex: sky.texture, foamTex, sunDir: SUN_DIR, max: quality >= 1 ? 7000 : 3600, rand: R });
+  scene.add(spray.mesh);
+
+  // quien proyecta y recibe sombras dinamicas
+  const shadowify = (root) => root.traverse((o) => {
+    if (!o.isMesh) return;
+    const m = o.material;
+    if (!m || m.isMeshBasicMaterial || m.transparent) return;
+    o.castShadow = true;
+    o.receiveShadow = true;
+  });
+  shadowify(playerParts.root);
+  for (const h of [barHands.left, barHands.right, handsVR.left, handsVR.right]) if (h?.group) shadowify(h.group);
+  if (quality >= 1) rivals.forEach((c) => shadowify(c.parts.root));
   const wakes = createWakes(crafts.length, water.uniforms.uFoam.value, fogSrgb, FOG_D);
   scene.add(wakes.mesh);
 
@@ -657,9 +698,13 @@ async function boot() {
     if (xr) { hud.board.position.set(0, 1.95, -2.3); hud.msg.position.set(0, 2.15, -2.6); }
     else { hud.board.position.set(0, 1.62, -1.5); hud.msg.position.set(0, 1.95, -2.4); }
 
-    // agua y cielo siguen al jugador
+    // agua y cielo siguen al jugador; los rayos del agua conocen la posicion de cada moto
     const cw = camera.getWorldPosition(tmpV);
     water.follow(cw.x, cw.z);
+    water.setCrafts(crafts);
+    sun.target.position.set(player.x, player.y + 0.8, player.z);
+    sun.position.copy(SUN_DIR).multiplyScalar(40).add(sun.target.position);
+    sun.target.updateMatrixWorld();
     dome.position.copy(cw);
 
     // HUD
@@ -692,7 +737,6 @@ async function boot() {
     // tamaño de las particulas segun la resolucion
     if (xr && session && session.renderState.baseLayer) viewH.set(0, session.renderState.baseLayer.framebufferHeight);
     else renderer.getDrawingBufferSize(viewH).set(0, viewH.y);
-    spray.uniforms.uViewH.value = viewH.y;
 
     // vista trasera para los espejos (en fotogramas alternos y solo en primera persona)
     if (mirrorView && state.cam === 'fp' && (mirrorView.n++ & 1) === 0) {
@@ -712,7 +756,7 @@ async function boot() {
   showMenu();
 
   // ganchos para pruebas automaticas
-  window.__game = { state, player, crafts, track, terrain, startRace, enterVR, renderer, scene, camera, spray, input, toggleCam };
+  window.__game = { state, player, crafts, track, terrain, startRace, enterVR, renderer, scene, camera, spray, input, toggleCam, water, islandLight, hf, sun };
 }
 
 boot().catch((e) => {

@@ -48,6 +48,11 @@ function displace(x, z, t) {
   return _d;
 }
 
+// Altura aproximada (sin invertir el desplazamiento horizontal): para miles de gotas por fotograma.
+export function waveHeightFast(x, z, t = sea.time) {
+  return displace(x, z, t).y;
+}
+
 // Altura del agua en (x,z) del mundo: invierte el desplazamiento horizontal de Gerstner.
 export function waveHeight(x, z, t = sea.time) {
   let px = x, pz = z;
