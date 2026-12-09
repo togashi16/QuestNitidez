@@ -1,0 +1,30 @@
+name: Publicar juego VR
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "jetski-vr/**"
+      - ".github/workflows/juego-pages.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  publicar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Subir el juego a la rama "gh-pages"
+        run: |
+          cp -r jetski-vr site
+          cd site
+          touch .nojekyll
+          git init -q -b gh-pages
+          git config user.name "github-actions"
+          git config user.email "actions@github.com"
+          git add -A
+          git commit -qm "Juego VR"
+          git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}" gh-pages

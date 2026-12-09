@@ -17,3 +17,36 @@ GitHub lo compila solo: pestaña **Actions** → último "Compilar APK" → desc
 4. Elige una resolución y vuelve a abrir el juego.
 
 Los cambios se borran al reiniciar las gafas. Si un juego va a tirones, usa "Nitidez media" o "Fábrica".
+
+---
+
+# Ola Turbo VR (juego)
+
+Carrera de motos de agua en realidad virtual para Meta Quest, en una bahía tropical: olas con físicas de flotación (la moto cabecea, se inclina en las curvas y salta con las olas), agua turquesa con espuma y estelas, selva, playas con palmeras, rocas, gradas con público, boyas, cinco rivales con IA y un HUD holográfico con velocidad, turbo, vuelta y minimapa.
+
+Está hecho con WebXR + three.js (carpeta `jetski-vr/`), así que se juega desde el **navegador de las Quest**, sin instalar nada.
+
+## Jugar en las gafas
+1. Activa GitHub Pages una sola vez: en GitHub, **Settings → Pages → Build and deployment → Source: Deploy from a branch → `gh-pages` / `(root)`**. El workflow "Publicar juego VR" sube el juego a la rama `gh-pages` cada vez que hay cambios en `main`.
+2. En las Quest abre el navegador y entra en **https://togashi16.github.io/QuestNitidez/**
+3. Pulsa **Entrar en VR**, siéntate y aprieta el **gatillo derecho** para empezar la carrera.
+
+## Controles en VR
+| Mando | Acción |
+|---|---|
+| Gatillo derecho | Acelerar |
+| Gatillo izquierdo | Frenar / marcha atrás |
+| Joystick | Girar |
+| Los dos grips apretados | Manillar real: gira las manos como en una moto de agua |
+| A (o clic del joystick izquierdo) | Turbo |
+| B | Centrar la vista |
+| Y | Volver al circuito |
+| X | Pausa / continuar |
+
+En pantalla (PC o móvil): `W/S` acelerar y frenar, `A/D` girar, `Shift` turbo, `C` cámara, `R` volver al circuito, `Esc` pausa; en el móvil aparecen botones táctiles.
+
+## Calidad
+En las Quest se usa automáticamente un nivel de detalle más ligero para ir fluido. Se puede forzar con `?calidad=alta` o `?calidad=baja` al final de la dirección.
+
+## Probar en la PC
+Desde la carpeta `jetski-vr/` ejecuta un servidor local (por ejemplo `npx http-server`) y abre la dirección que muestra.
