@@ -1,11 +1,13 @@
-// Moto de agua de carreras: casco en V profunda con pantoques, reposapiés hundidos con
-// alfombrilla, borda con defensa de goma, capó con tomas de aire, asiento tapizado,
-// manillar con puños estriados y mandos, tobera, placa de planeo y espejos.
-// Materiales PBR (pintura con barniz en la moto del jugador) y decoracion en canvas.
+// Moto de agua de carreras supercargada: casco en V profunda negro brillante con pantoques,
+// defensa gris gruesa en la borda, capó facetado de pintura metalica, consola y espejos
+// grises angulosos, reposapiés con alfombrilla clara, asiento escalonado bicolor, asa
+// trasera, patines laterales con respiraderos, tobera, placa de planeo y pantalla TFT.
+// Materiales PBR por zonas (barniz, rugosidad y metal pintados en un mapa) que reflejan
+// el entorno real capturado en un cubo dinamico.
 import * as THREE from 'three';
 import { mergeGeometries, mat, smoothstep, lerp } from './util.js';
-import { makeCarbonTexture, makeDashScreen } from './textures.js';
-import { makeLiveryTexture, makeMatTexture, makeSeatTexture, makeGripTexture } from './livery.js';
+import { makeDashScreen } from './textures.js';
+import { makeLivery, makeMatTexture, makeSeatTexture, makeGripTexture, makeGrainTexture } from './livery.js';
 
 const DECK = 0.5;
 export const GRIP_Y = 1.03, GRIP_Z = -0.36, GRIP_X = 0.345;
@@ -21,41 +23,49 @@ const footwell = (t) => smoothstep(0.015, 0.06, t) * (1 - smoothstep(0.54, 0.62,
 function deckTop(t) {
   let y = lerp(gunY(t) - 0.03, 0.62, smoothstep(0.03, 0.1, t));
   y = lerp(y, 0.84, smoothstep(0.48, 0.61, t));
-  y += 0.035 * smoothstep(0.58, 0.68, t);
-  y -= (0.84 + 0.035 - 0.565) * Math.pow(smoothstep(0.69, 1.0, t), 1.25);
+  // capó alto delante del manillar que baja en cuña hasta el morro
+  y += 0.06 * smoothstep(0.58, 0.68, t);
+  y -= (0.84 + 0.06 - 0.6) * Math.pow(smoothstep(0.7, 1.0, t), 1.35);
   return y;
 }
 const consoleW = (t, w) => lerp(0.25, w - 0.075, smoothstep(0.5, 0.66, t));
 
-// perfil de media seccion (x >= 0) desde el eje de cubierta hasta la quilla: 15 puntos
-const NP = 15;
+// perfil de media seccion (x >= 0) desde el eje de cubierta hasta la quilla: 16 puntos
+// 0-5 cubierta/capó, 6-9 defensa de la borda, 9-12 costado, 12-15 fondo en V
+const NP = 16;
+// capó facetado: fraccion de altura entre la borda y el lomo en cada punto
+const HOOD = [1, 0.985, 0.9, 0.66, 0.3, 0];
 function profile(t) {
   const w = halfW(t), top = deckTop(t), gun = gunY(t), keel = keelY(t), chine = chineY(t);
   const fw = footwell(t), xc = consoleW(t, w), floor = gun - 0.13;
   const lipX = Math.max(0.02, w - 0.055), lipY = gun + 0.012;
   const F = [[0, top], [xc * 0.6, top - 0.006], [xc * 0.93, top - 0.03], [xc + 0.014, floor], [w - 0.1, floor], [lipX, lipY]];
   const S = [0, 0.3, 0.55, 0.75, 0.9, 1];
-  const Hd = S.map((s) => [s * lipX, lipY + (top - lipY) * Math.pow(Math.max(0, 1 - Math.pow(s, 2.2)), 0.6)]);
+  const Hd = S.map((s, i) => [s * lipX, lipY + (top - lipY) * HOOD[i]]);
   const pts = F.map((f, i) => [lerp(Hd[i][0], f[0], fw), lerp(Hd[i][1], f[1], fw)]);
-  const sideTop = gun - 0.075;
+  const sideTop = gun - 0.1;
+  // defensa: sobresale 4 cm con la cara exterior redondeada (menos en la punta de la proa)
+  const rw = 0.04 * Math.min(1, w / 0.18);
   pts.push(
-    [Math.max(0.01, w - 0.012), gun], [w + 0.014, gun - 0.035], [w, sideTop],
+    [Math.max(0.01, w - 0.01), gun + 0.006], [w + rw, gun - 0.016], [w + rw * 0.94, gun - 0.074], [w, sideTop],
     [w * 0.985, lerp(sideTop, chine, 0.5)], [w * 0.955, chine + 0.012], [w * 0.92, chine],
     [w * 0.52, keel + (chine - keel) * 0.42], [Math.min(0.045, w * 0.1), keel + 0.01], [0, keel],
   );
   return { pts, w, fw, gun, chine, sideTop };
 }
 function crease(j, fw) {
-  if (j === 3 || j === 4 || j === 5) return fw > 0.35;
-  return j === 6 || j === 8 || j === 11 || j === 14;
+  if (j === 3) return true;
+  if (j === 1) return fw <= 0.35;
+  if (j === 4 || j === 5) return fw > 0.35;
+  return j === 6 || j === 9 || j === 12 || j === 15;
 }
 // material de cada segmento j..j+1
 function zoneOf(s, fw) {
   if (s <= 2) return 'top';
   if (s === 3) return fw > 0.5 ? 'mat' : 'top';
   if (s <= 5) return 'top';
-  if (s <= 7) return 'trim';
-  if (s <= 10) return 'side';
+  if (s <= 8) return 'trim';
+  if (s <= 11) return 'side';
   return 'bottom';
 }
 const atlasV = (row, v) => 1 - (row + Math.min(0.995, Math.max(0.005, v))) / 3;
@@ -303,59 +313,58 @@ function podGeometry() {
   }
   return g;
 }
-// tiras LED en forma de ceja sobre el lomo del carenado (una por lado)
-function podLedPoints(s) {
-  const pts = [], c3 = new THREE.Vector3();
-  for (let k = 0; k <= 16; k++) {
-    const c = 0.1 + 0.8 * (k / 16);
-    const x = s * c * POD_X;
-    const phi = lerp(1.52, 0.75, smoothstep(0.45, 0.98, c));
-    const p = podPoint(x, phi);
-    const sc = podSection(x);
-    c3.set(x, sc.yc, sc.zc);
-    p.add(p.clone().sub(c3).setX(0).normalize().multiplyScalar(0.0022));
-    pts.push(p);
-  }
-  return pts;
-}
-// carcasa del espejo: caja redondeada que se estrecha hacia fuera
+// carcasa del espejo: caja angulosa que se estrecha hacia fuera
 function mirrorHousing(s) {
-  const g = rbox(0.158, 0.07, 0.058, 0.014);
+  const g = rbox(0.17, 0.074, 0.062, 0.009);
   const P = g.attributes.position;
   for (let i = 0; i < P.count; i++) {
     const x = P.getX(i), u = (x * s) / 0.079;
-    const k = 1 - 0.22 * smoothstep(-0.2, 1, u);
-    P.setY(i, P.getY(i) * k + 0.006 * u);
-    P.setZ(i, P.getZ(i) - 0.012 * Math.max(0, u));
+    const k = 1 - 0.3 * smoothstep(-0.2, 1, u);
+    P.setY(i, P.getY(i) * k + 0.01 * u);
+    P.setZ(i, P.getZ(i) - 0.018 * Math.max(0, u));
   }
   g.computeVertexNormals();
   return g;
 }
-// altura de la cubierta en (t, x) siguiendo el perfil de la consola
-function deckY(t, x) {
-  const pts = profile(t).pts;
-  for (let i = 0; i < 3; i++) {
-    const [x0, y0] = pts[i], [x1, y1] = pts[i + 1];
-    if (x <= x1) return lerp(y0, y1, Math.max(0, Math.min(1, (x - x0) / Math.max(1e-6, x1 - x0))));
-  }
-  return pts[3][1];
-}
 const tAtZ = (z) => (Z0 - z) / LEN;
-const curveOn = (m, pts) => pts.map((p) => new THREE.Vector3(...p).applyMatrix4(m));
+
+// patin lateral anguloso junto a la popa (se extruye hacia fuera desde el costado)
+function sponsonGeometry(s) {
+  const sh = new THREE.Shape();
+  // perfil en el plano (z, y): largo, con la punta delantera en cuña
+  sh.moveTo(1.4, 0.17); sh.lineTo(1.4, 0.29); sh.lineTo(0.92, 0.31); sh.lineTo(0.66, 0.25); sh.lineTo(0.84, 0.17); sh.closePath();
+  const g = new THREE.ExtrudeGeometry(sh, { depth: 0.06, bevelEnabled: true, bevelThickness: 0.008, bevelSize: 0.008, bevelSegments: 1 });
+  const P = g.attributes.position;
+  for (let i = 0; i < P.count; i++) {
+    const a = P.getX(i), b = P.getY(i), c = P.getZ(i);
+    // la cara interior se apoya en el casco (que se cierra hacia la popa y hacia abajo)
+    const x0 = halfW(tAtZ(a)) * (0.97 + 0.025 * smoothstep(0.1, 0.32, b)) - 0.012;
+    P.setXYZ(i, s * (x0 + c), b, a);
+  }
+  if (s > 0) for (let i = 0; i < P.count; i += 3) {
+    const t = [P.getX(i + 1), P.getY(i + 1), P.getZ(i + 1)];
+    P.setXYZ(i + 1, P.getX(i + 2), P.getY(i + 2), P.getZ(i + 2));
+    P.setXYZ(i + 2, ...t);
+  }
+  g.deleteAttribute('normal');
+  g.computeVertexNormals();
+  return g;
+}
 
 // Materiales compartidos entre motos
 let shared = null;
 function sharedMats(envMap) {
   if (shared) return shared;
   shared = {
-    trim: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.6, metalness: 0, envMap, envMapIntensity: 0.55 }),
-    mat: new THREE.MeshStandardMaterial({ map: makeMatTexture(), roughness: 0.92, metalness: 0, envMap, envMapIntensity: 0.3 }),
+    trim: new THREE.MeshStandardMaterial({ vertexColors: true, map: makeGrainTexture(), roughness: 0.55, metalness: 0, envMap, envMapIntensity: 0.8 }),
+    mat: new THREE.MeshStandardMaterial({ map: makeMatTexture(), roughness: 0.88, metalness: 0, envMap, envMapIntensity: 0.4 }),
     darkMetal: new THREE.MeshStandardMaterial({ color: 0x2b2f36, roughness: 0.35, metalness: 0.8, envMap, envMapIntensity: 0.9 }),
     hw: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.33, metalness: 0.55, envMap, envMapIntensity: 0.9 }),
     grip: new THREE.MeshStandardMaterial({ map: makeGripTexture(), roughness: 0.85, metalness: 0, envMap, envMapIntensity: 0.3 }),
     mirror: new THREE.MeshStandardMaterial({ color: 0x8e99a6, metalness: 1, roughness: 0.02, envMap, envMapIntensity: 1 }),
     glass: new THREE.MeshStandardMaterial({ color: 0x0a0c10, roughness: 0.08, metalness: 0.3, envMap, envMapIntensity: 1.2 }),
-    carbon: new THREE.MeshStandardMaterial({ map: makeCarbonTexture(), roughness: 0.3, metalness: 0.2, envMap, envMapIntensity: 0.9 }),
+    // plastico gris de la consola, el carenado del manillar y los espejos
+    plastic: new THREE.MeshStandardMaterial({ color: 0x5f646b, map: makeGrainTexture(), roughness: 0.5, metalness: 0, envMap, envMapIntensity: 0.85 }),
   };
   return shared;
 }
@@ -367,24 +376,26 @@ function jetskiGeometries(player) {
   if (geoCache[key]) return geoCache[key];
   const hull = hullGeometries(player ? 96 : 64);
   const G = { paint: [], trim: [], metal: [], mirror: [], carbon: [], hw: [], grip: [], pad: [] };
-  const BLACK = 0x121317, RUBBER = 0x0d0e10;
+  const BLACK = 0x121317, GREY = 0x5a5f66, RAIL = 0x2a2d33;
   G.paint.push({ geo: hull.top }, { geo: hull.side }, { geo: hull.transom });
-  G.trim.push({ geo: hull.trim, color: RUBBER });
-  // asa trasera, deflector de la tobera, escalon y patines laterales
+  G.trim.push({ geo: hull.trim, color: GREY, uvs: [1, 4] });
+  // asa trasera en lazo alrededor del respaldo, deflector de la tobera y escalon de popa
   G.trim.push(
-    { geo: tube([[-0.16, 0.62, 1.2], [-0.15, 0.72, 1.27], [0, 0.745, 1.3], [0.15, 0.72, 1.27], [0.16, 0.62, 1.2]], 0.017, 30, 8), color: BLACK },
+    { geo: tube([[-0.25, 0.63, 0.86], [-0.275, 0.79, 0.98], [-0.25, 0.875, 1.15], [-0.12, 0.895, 1.255], [0, 0.9, 1.275], [0.12, 0.895, 1.255], [0.25, 0.875, 1.15], [0.275, 0.79, 0.98], [0.25, 0.63, 0.86]], 0.019, 60, 10), color: RAIL },
     { geo: new THREE.CylinderGeometry(0.105, 0.115, 0.06, 18, 1, true, -Math.PI * 0.75, Math.PI * 1.5), matrix: mat([0, -0.06, 1.62], [Math.PI / 2, 0, 0]), color: BLACK },
-    { geo: new THREE.BoxGeometry(0.2, 0.02, 0.09), matrix: mat([0, 0.2, 1.59]), color: BLACK },
+    { geo: rbox(0.36, 0.035, 0.12, 0.012), matrix: mat([0, 0.2, 1.6]), color: GREY },
   );
+  // patines laterales grises con respiraderos redondos
   for (const s of [1, -1]) {
-    const sp = new THREE.BufferGeometry();
-    const w0 = halfW(0.12), c0 = chineY(0.12);
-    sp.setAttribute('position', new THREE.Float32BufferAttribute([
-      [w0 * s, c0 + 0.03, 1.38], [(w0 + 0.05) * s, c0 + 0.01, 1.36], [w0 * s, c0, 0.85],
-      [w0 * s, c0 + 0.03, 1.38], [w0 * s, c0, 0.85], [(w0 + 0.05) * s, c0 + 0.01, 1.36],
-    ].flat(), 3));
-    sp.computeVertexNormals();
-    G.trim.push({ geo: sp, color: BLACK });
+    G.trim.push({ geo: sponsonGeometry(s), color: GREY, uvs: [3, 3] });
+    for (let i = 0; i < 5; i++) {
+      const z = 1.3 - i * 0.095, x = halfW(tAtZ(z)) * 0.995 + 0.06;
+      G.trim.push({ geo: new THREE.CylinderGeometry(0.016, 0.016, 0.012, 14), matrix: mat([x * s, 0.235 + 0.006 * i, z], [0, 0, Math.PI / 2]), color: 0x08090b });
+    }
+    // rejilla negra bajo la defensa en el morro
+    const tn = 0.9, zn = zAt(tn), xn = halfW(tn) + 0.004, yn = gunY(tn) - 0.13;
+    const yaw = Math.atan2(halfW(tn + 0.02) - halfW(tn - 0.02), 0.04 * LEN);
+    G.trim.push({ geo: rbox(0.2, 0.05, 0.016, 0.006), matrix: mat([xn * s, yn, zn], [0, (Math.PI / 2 - yaw) * s, 0]), color: 0x0a0b0d });
   }
   // tobera, placa de planeo y cancamo de proa
   G.metal.push(
@@ -392,19 +403,19 @@ function jetskiGeometries(player) {
     { geo: new THREE.BoxGeometry(0.36, 0.012, 0.42), matrix: mat([0, keelY(0.04) + 0.006, 1.38]) },
     { geo: new THREE.TorusGeometry(0.03, 0.007, 8, 16), matrix: mat([0, 0.33, -1.78]) },
   );
-  // columna de direccion de carbono
+  // columna de direccion gris angulosa
   const colM = mat([0, 0.86, -0.45], [0.55, 0, 0]);
-  G.carbon.push({ geo: rbox(0.2, 0.22, 0.17, 0.07), matrix: colM, uvs: [20, 8] });
-  // tablero: carcasa de carbono, ceja superior y marco de la pantalla
-  G.carbon.push({ geo: rbox(0.3, 0.1, 0.17, 0.04), matrix: mat([0, 0.86, -0.69], [0.2, 0, 0]), uvs: [26, 8] });
-  G.carbon.push({ geo: rbox(0.35, 0.095, 0.21, 0.042), matrix: mat([0, 0.927, -0.668], [0.32, 0, 0]), uvs: [30, 8] });
-  G.carbon.push({ geo: rbox(0.34, 0.016, 0.1, 0.007), matrix: mat([0, 1.006, -0.692], [0.2, 0, 0]), uvs: [26, 4] });
+  G.carbon.push({ geo: rbox(0.2, 0.22, 0.17, 0.035), matrix: colM, uvs: [4, 2] });
+  // tablero: carcasa, visera superior y marco de la pantalla
+  G.carbon.push({ geo: rbox(0.3, 0.1, 0.17, 0.02), matrix: mat([0, 0.86, -0.69], [0.2, 0, 0]), uvs: [4, 2] });
+  G.carbon.push({ geo: rbox(0.35, 0.095, 0.21, 0.022), matrix: mat([0, 0.927, -0.668], [0.32, 0, 0]), uvs: [4, 2] });
+  G.carbon.push({ geo: rbox(0.36, 0.018, 0.12, 0.006), matrix: mat([0, 1.006, -0.692], [0.2, 0, 0]), uvs: [4, 2] });
   G.trim.push({ geo: rbox(0.262, 0.012, 0.108, 0.006), matrix: mat([0, 0.968, -0.628], [0.32, 0, 0]), color: BLACK });
   // espejos compactos a los lados del tablero, sobre un pie corto
   for (const s of [1, -1]) {
     const gm = mat([0.31 * s, 0.99, -0.74], [0.06, -0.2 * s, 0.07 * s]);
-    G.carbon.push({ geo: mirrorHousing(s), matrix: gm, uvs: [12, 4] });
-    G.trim.push({ geo: rbox(0.146, 0.06, 0.012, 0.008), matrix: compose(gm.clone(), mat([0, 0, 0.026])), color: 0x2b2f36 });
+    G.carbon.push({ geo: mirrorHousing(s), matrix: gm, uvs: [2, 1] });
+    G.trim.push({ geo: rbox(0.158, 0.064, 0.012, 0.005), matrix: compose(gm.clone(), mat([0, 0, 0.026])), color: 0x1d2025 });
     G.trim.push({ geo: tube([[0.258 * s, 0.872, -0.752], [0.276 * s, 0.92, -0.75], [0.298 * s, 0.972, -0.744]], 0.011, 10, 8), color: BLACK });
     // vidrio: cada espejo muestra su mitad de la vista trasera (invertida como un espejo)
     const glass = new THREE.PlaneGeometry(0.136, 0.052);
@@ -462,25 +473,30 @@ function jetskiGeometries(player) {
   return out;
 }
 
-// Moto de agua completa. opts: { body, stripe, side, bottom, suit, vest, helmet, player, number, hq, lowTex }
+// Moto de agua completa. opts: { cowl, accent, decal, stripe, suit, vest, helmet, player, number, hq, lowTex }
+// cowl: pintura metalica del capó; accent: detalles (lima en la del jugador); decal: grafica lateral
 export function buildJetski(opts, envMap) {
   const root = new THREE.Group();
   const body = new THREE.Group();
   root.add(body);
   const M = sharedMats(envMap);
-  const livery = makeLiveryTexture(opts, (opts.player ? 2048 : 1024) / (opts.lowTex ? 2 : 1));
-  const paintOpts = { map: livery, roughness: 0.3, metalness: 0, envMap, envMapIntensity: 1.0 };
+  const cowl = opts.cowl ?? opts.stripe;
+  const liv = makeLivery({ cowl, accent: opts.accent ?? cowl, decal: opts.decal ?? cowl, number: opts.number }, (opts.player ? 2048 : 1024) / (opts.lowTex ? 2 : 1));
+  // barniz, rugosidad y metal por zonas desde el mapa de material de la decoracion
+  const paintOpts = { map: liv.map, roughnessMap: liv.pbr, metalnessMap: liv.pbr, roughness: 1, metalness: 1, envMap, envMapIntensity: 1.0 };
   const paint = opts.hq
-    ? new THREE.MeshPhysicalMaterial({ ...paintOpts, roughness: 0.42, clearcoat: 1, clearcoatRoughness: 0.06 })
-    : new THREE.MeshStandardMaterial(paintOpts);
-  const bottom = new THREE.MeshStandardMaterial({ color: opts.bottom ?? 0x24272d, roughness: 0.4, metalness: 0, envMap, envMapIntensity: 0.8 });
-  const seatMat = new THREE.MeshStandardMaterial({ map: makeSeatTexture(opts.stripe, opts.lowTex ? 256 : 512), roughness: 0.5, metalness: 0, envMap, envMapIntensity: 0.55 });
+    ? new THREE.MeshPhysicalMaterial({ ...paintOpts, clearcoat: 1, clearcoatMap: liv.pbr, clearcoatRoughness: 0.035 })
+    : new THREE.MeshStandardMaterial({ ...paintOpts, roughness: 0.8 });
+  const bottom = opts.hq
+    ? new THREE.MeshPhysicalMaterial({ color: 0x0d0f12, roughness: 0.32, metalness: 0, clearcoat: 0.8, clearcoatRoughness: 0.08, envMap, envMapIntensity: 1 })
+    : new THREE.MeshStandardMaterial({ color: 0x0d0f12, roughness: 0.25, metalness: 0, envMap, envMapIntensity: 1 });
+  const seatMat = new THREE.MeshStandardMaterial({ map: makeSeatTexture(opts.accent ?? cowl, opts.lowTex ? 256 : 512), roughness: 0.55, metalness: 0, envMap, envMapIntensity: 0.6 });
 
   const Gs = jetskiGeometries(!!opts.player);
   const add = (geo, m, parent = body) => { const o = new THREE.Mesh(geo, m); parent.add(o); return o; };
   const carbon = opts.hq
-    ? new THREE.MeshPhysicalMaterial({ map: M.carbon.map, roughness: 0.45, metalness: 0.2, clearcoat: 1, clearcoatRoughness: 0.04, envMap, envMapIntensity: 1 })
-    : M.carbon;
+    ? new THREE.MeshPhysicalMaterial({ color: M.plastic.color, map: M.plastic.map, roughness: 0.48, metalness: 0, clearcoat: 0.35, clearcoatRoughness: 0.2, envMap, envMapIntensity: 0.9 })
+    : M.plastic;
   const hull = add(Gs.body.paint, paint);
   add(Gs.body.trim, M.trim);
   add(Gs.body.metal, M.darkMetal);
@@ -515,21 +531,7 @@ export function buildJetski(opts, envMap) {
   }
 
   if (opts.player) {
-    // tiras LED cian: cejas del carenado, borde del tablero, columna y cubierta
-    const glow = new THREE.MeshBasicMaterial({ color: 0x45d9ff, toneMapped: false });
-    const led = (pts, r = 0.0028) => ({ geo: new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), Math.max(8, pts.length * 3), r, 6, false) });
-    add(mergeUV([led(podLedPoints(1), 0.0034), led(podLedPoints(-1), 0.0034)]), glow, bars);
-    const browM = mat([0, 1.006, -0.692], [0.2, 0, 0]);
     const colM = mat([0, 0.86, -0.45], [0.55, 0, 0]);
-    const brow = [];
-    for (let i = 0; i <= 12; i++) { const x = -0.155 + (0.31 * i) / 12; brow.push([x, 0.0075, 0.046 - 0.012 * Math.pow(x / 0.155, 2)]); }
-    const deck = (x) => { const pts = []; for (let z = -0.13; z >= -0.37; z -= 0.03) pts.push(new THREE.Vector3(x, deckY(tAtZ(z), Math.abs(x)) + 0.004, z)); return pts; };
-    add(mergeUV([
-      led(curveOn(browM, brow), 0.0026),
-      led(curveOn(colM, [[0.074, 0.085, 0.084], [0.074, 0, 0.086], [0.07, -0.085, 0.084]]), 0.0026),
-      led(curveOn(colM, [[-0.074, 0.085, 0.084], [-0.074, 0, 0.086], [-0.07, -0.085, 0.084]]), 0.0026),
-      led(deck(0.205), 0.003), led(deck(-0.205), 0.003),
-    ]), glow);
     // pantalla TFT viva y tira de estado al pie de la columna
     const screen = makeDashScreen();
     const scrMat = new THREE.MeshBasicMaterial({ map: screen.texture, toneMapped: false });

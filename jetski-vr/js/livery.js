@@ -1,164 +1,152 @@
-// Decoracion (livery) de cada moto pintada en canvas. El atlas tiene tres franjas:
-// costado derecho, costado izquierdo y cubierta/capó (proyeccion desde arriba).
-// Costados: u = t (popa->proa) a la derecha y 1-t a la izquierda, v = 0 borda .. 1 pantoque.
+// Decoracion (livery) de cada moto pintada en canvas, al estilo de las motos supercargadas
+// de carreras: casco negro brillante, capó y paneles laterales de pintura metalica "candy",
+// defensas y cubierta gris, acentos lima y grafica lateral.
+// El atlas tiene tres franjas: costado derecho, costado izquierdo y cubierta/capó (vista cenital).
+// Costados: u = t (popa->proa) a la derecha y 1-t a la izquierda, v = 0 bajo la defensa .. 1 pantoque.
 // Cubierta: u = t, v = |x| / semimanga (0 eje .. 1 borda).
+// Se pintan dos lienzos con el mismo dibujo: color (albedo) y material (R = barniz,
+// G = rugosidad, B = metal), para que cada zona refleje como su material real.
 import * as THREE from 'three';
+import { rng } from './util.js';
 
 const hex = (c) => '#' + c.toString(16).padStart(6, '0');
-function shade(c, k) {
-  const r = Math.min(255, Math.max(0, ((c >> 16) & 255) * k)), g = Math.min(255, Math.max(0, ((c >> 8) & 255) * k)), b = Math.min(255, Math.max(0, (c & 255) * k));
-  return `rgb(${r | 0},${g | 0},${b | 0})`;
+
+export function makeLivery(o, W = 1024) {
+  const H = W / 2;
+  const mk = () => { const c = document.createElement('canvas'); c.width = W; c.height = H; return c; };
+  const alb = mk(), pbr = mk();
+  drawLivery(alb.getContext('2d'), W, H, o, true);
+  drawLivery(pbr.getContext('2d'), W, H, o, false);
+  const map = new THREE.CanvasTexture(alb);
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.anisotropy = 8;
+  const orm = new THREE.CanvasTexture(pbr);
+  orm.anisotropy = 8;
+  return { map, pbr: orm };
 }
 
-export function makeLiveryTexture(o, W = 1024) {
-  const H = W / 2, RH = H / 3;
-  const cv = document.createElement('canvas');
-  cv.width = W; cv.height = H;
-  const g = cv.getContext('2d');
-  const body = hex(o.body), stripe = hex(o.stripe), side = hex(o.side);
-  g.fillStyle = body;
-  g.fillRect(0, 0, W, H);
+function drawLivery(g, W, H, o, albedo) {
+  const RH = H / 3;
+  // materiales de la decoracion: color, barniz, rugosidad, metal
+  const M = {
+    hull: [o.hull ?? 0x0c0e11, 1, 0.24, 0],
+    cowl: [o.cowl, 1, 0.2, 0.6],
+    grey: [o.grey ?? 0x5a5f66, 0.15, 0.58, 0],
+    dark: [0x191b1f, 0.3, 0.5, 0],
+    accent: [o.accent, 1, 0.34, 0],
+    decal: [o.decal ?? o.cowl, 1, 0.3, 0.2],
+    white: [0xe9edf2, 1, 0.3, 0],
+    grille: [0x07080a, 0, 0.9, 0.3],
+    seam: [0x030405, 0.2, 0.7, 0],
+  };
+  const col = (k, a = 1) => {
+    const [c, cc, r, m] = M[k];
+    if (albedo) return a === 1 ? hex(c) : `rgba(${(c >> 16) & 255},${(c >> 8) & 255},${c & 255},${a})`;
+    return `rgba(${Math.round(cc * 255)},${Math.round(r * 255)},${Math.round(m * 255)},${a})`;
+  };
+  const band = (row) => {
+    const y0 = row * RH;
+    return { y0, Y: (v) => y0 + v * RH };
+  };
+  const polyIn = (X, Y) => (pts, k, a = 1) => {
+    g.beginPath();
+    pts.forEach(([t, v], i) => (i ? g.lineTo(X(t), Y(v)) : g.moveTo(X(t), Y(v))));
+    g.closePath(); g.fillStyle = col(k, a); g.fill();
+  };
+  const lineIn = (X, Y) => (pts, k, w, a = 1) => {
+    g.beginPath();
+    pts.forEach(([t, v], i) => (i ? g.lineTo(X(t), Y(v)) : g.moveTo(X(t), Y(v))));
+    g.strokeStyle = col(k, a); g.lineWidth = w; g.lineJoin = 'miter'; g.stroke();
+  };
 
-  // ---------- costados ----------
+  // ---------- costados: casco negro ----------
   for (const right of [true, false]) {
-    const y0 = right ? 0 : RH;
+    const { y0, Y } = band(right ? 0 : 1);
+    const X = (t) => (right ? t : 1 - t) * W;
+    const poly = polyIn(X, Y), line = lineIn(X, Y);
     g.save();
     g.beginPath(); g.rect(0, y0, W, RH); g.clip();
-    // X(t): posicion horizontal de un punto a lo largo de la eslora
-    const X = (t) => (right ? t : 1 - t) * W;
-    const Y = (v) => y0 + v * RH;
-    const poly = (pts, fill) => {
-      g.beginPath();
-      pts.forEach(([t, v], i) => (i ? g.lineTo(X(t), Y(v)) : g.moveTo(X(t), Y(v))));
-      g.closePath(); g.fillStyle = fill; g.fill();
-    };
-    // degradado sutil de luz en la pintura
-    const grd = g.createLinearGradient(0, Y(0), 0, Y(1));
-    grd.addColorStop(0, 'rgba(255,255,255,0.0)');
-    grd.addColorStop(1, 'rgba(0,0,0,0.10)');
-    g.fillStyle = grd; g.fillRect(0, y0, W, RH);
-    // banda oscura inferior que sube en cuña hacia la proa
-    poly([[-0.02, 0.48], [0.34, 0.5], [0.62, 0.28], [0.8, 0.12], [0.93, 0.1], [1.02, 0.32], [1.02, 1.1], [-0.02, 1.1]], side);
-    // franja de color en diagonal y filete fino
-    poly([[-0.02, 0.36], [0.3, 0.38], [0.58, 0.16], [0.74, 0.02], [0.84, -0.05], [0.9, -0.05], [0.66, 0.2], [0.38, 0.46], [-0.02, 0.46]], stripe);
-    poly([[-0.02, 0.29], [0.28, 0.31], [0.52, 0.12], [0.62, 0.03], [0.65, 0.03], [0.55, 0.14], [0.3, 0.335], [-0.02, 0.33]], stripe);
-    // lineas de velocidad en la banda oscura
-    g.globalAlpha = 0.9;
-    for (let i = 0; i < 3; i++) poly([[0.66 + i * 0.05, 0.42], [0.74 + i * 0.05, 0.3], [0.755 + i * 0.05, 0.3], [0.675 + i * 0.05, 0.42]], stripe);
-    g.globalAlpha = 1;
-    // filete de linea de flotacion
-    g.fillStyle = shade(o.stripe, 0.9);
-    g.fillRect(0, Y(0.9), W, RH * 0.025);
-    // numero de carrera en placa
-    const tn = 0.2, pw = W * 0.105, ph = RH * 0.34;
-    const px = X(tn) - pw / 2, py = Y(0.06);
-    g.fillStyle = '#ffffff';
-    roundRect(g, px, py, pw, ph, ph * 0.18); g.fill();
-    g.lineWidth = RH * 0.018; g.strokeStyle = side; roundRect(g, px, py, pw, ph, ph * 0.18); g.stroke();
-    g.fillStyle = '#111317';
-    g.font = `italic 900 ${Math.round(ph * 0.86)}px "Saira", Arial, sans-serif`;
+    g.fillStyle = col('hull'); g.fillRect(0, y0, W, RH);
+    // grafica lateral baja hacia la proa: flecha angulosa con contorno y relleno
+    poly([[0.34, 0.9], [0.5, 0.8], [0.7, 0.62], [0.86, 0.5], [0.93, 0.5], [0.78, 0.66], [0.56, 0.84], [0.44, 0.92]], 'decal');
+    line([[0.38, 0.72], [0.47, 0.72], [0.52, 0.6], [0.66, 0.6], [0.6, 0.76], [0.45, 0.76]], 'decal', RH * 0.03);
+    poly([[0.25, 0.95], [0.36, 0.86], [0.39, 0.86], [0.29, 0.95]], 'decal');
+    // nombre de la marca del juego en cursiva blanca sobre la grafica
+    g.save();
+    g.translate(X(0.74), Y(0.42));
+    g.transform(1, 0, -0.25, 1, 0, 0);
+    g.font = `900 ${Math.round(RH * 0.16)}px "Saira", Arial, sans-serif`;
     g.textAlign = 'center'; g.textBaseline = 'middle';
-    g.fillText(o.number || '07', px + pw / 2, py + ph * 0.54);
-    // marca ficticia
-    g.font = `italic 900 ${Math.round(RH * 0.2)}px "Saira", Arial, sans-serif`;
-    g.textAlign = 'center';
-    const bx = X(0.46);
-    g.fillStyle = '#ffffff';
-    g.lineWidth = RH * 0.03; g.strokeStyle = side;
-    g.strokeText('OLA TURBO', bx, Y(0.69));
-    g.fillText('OLA TURBO', bx, Y(0.69));
-    g.font = `800 ${Math.round(RH * 0.085)}px "Saira", Arial, sans-serif`;
-    g.fillStyle = stripe;
-    g.fillText('SUPERCHARGED  ·  310', bx, Y(0.82));
-    // pegatinas pequeñas cerca de la popa
-    g.font = `italic 800 ${Math.round(RH * 0.075)}px "Saira", Arial, sans-serif`;
-    g.fillStyle = '#ffffff';
-    g.fillText('AQUA·RACE', X(0.09), Y(0.72));
-    g.fillStyle = 'rgba(255,255,255,0.85)';
-    g.fillText('MAREA', X(0.09), Y(0.84));
+    g.fillStyle = col('white');
+    g.fillText('OLA TURBO', 0, 0);
+    g.restore();
+    // acento lima bajo la defensa, en la popa y junto a la proa
+    poly([[0.3, 0.0], [0.5, 0.0], [0.47, 0.06], [0.33, 0.06]], 'accent');
+    poly([[0.84, 0.0], [0.99, 0.0], [0.99, 0.05], [0.88, 0.07]], 'accent');
+    // numero de carrera grande con contorno (estilo de calcomania de competicion)
+    g.save();
+    g.translate(X(0.37), Y(0.36));
+    g.transform(1, 0, -0.22, 1, 0, 0);
+    g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.font = `900 ${Math.round(RH * 0.5)}px "Saira", Arial, sans-serif`;
+    g.lineWidth = RH * 0.035; g.strokeStyle = col('white');
+    g.strokeText(o.number || '07', 0, 0);
+    g.fillStyle = col('hull'); g.fillText(o.number || '07', 0, 0);
+    g.font = `900 ${Math.round(RH * 0.09)}px "Saira", Arial, sans-serif`;
+    g.fillStyle = col('accent');
+    g.fillText('SUPERCHARGED', RH * 0.04, RH * 0.33);
+    g.restore();
+    // linea fina oscura sobre el pantoque
+    poly([[0, 0.965], [1, 0.965], [1, 1], [0, 1]], 'dark');
     g.restore();
   }
 
-  // ---------- cubierta y capó ----------
+  // ---------- cubierta, consola y capó ----------
   {
-    const y0 = 2 * RH;
-    const X = (t) => t * W, Y = (v) => y0 + v * RH;
-    const poly = (pts, fill) => {
-      g.beginPath();
-      pts.forEach(([t, v], i) => (i ? g.lineTo(X(t), Y(v)) : g.moveTo(X(t), Y(v))));
-      g.closePath(); g.fillStyle = fill; g.fill();
-    };
-    // borda superior en el color oscuro
-    poly([[0, 0.9], [1, 0.9], [1, 1.02], [0, 1.02]], side);
-    if (o.deck !== undefined) {
-      // moto del jugador (como la imagen): capó y consola azul marino con el centro de carbono,
-      // filetes cian y bordes blancos
-      const navy = hex(o.deck);
-      poly([[0.46, 0], [1.01, 0], [1.01, 0.7], [0.93, 0.8], [0.7, 0.84], [0.52, 0.8], [0.46, 0.62]], navy);
-      const pat = g.createPattern(carbonTile(Math.max(3, Math.round(W / 512))), 'repeat');
-      poly([[0.49, 0], [1.01, 0], [1.01, 0.22], [0.9, 0.27], [0.68, 0.3], [0.54, 0.28], [0.49, 0.2]], pat);
-      g.strokeStyle = '#3fd6ff'; g.lineWidth = RH * 0.012;
-      const line = (pts) => { g.beginPath(); pts.forEach(([u, v], i) => (i ? g.lineTo(X(u), Y(v)) : g.moveTo(X(u), Y(v)))); g.stroke(); };
-      line([[0.49, 0.2], [0.54, 0.28], [0.68, 0.3], [0.9, 0.27], [1.01, 0.22]]);
-      line([[0.46, 0.62], [0.52, 0.8], [0.7, 0.84], [0.93, 0.8], [1.01, 0.7]]);
-      g.strokeStyle = 'rgba(255,255,255,0.9)'; g.lineWidth = RH * 0.008;
-      line([[0.5, 0.86], [0.7, 0.9], [0.93, 0.86]]);
-    } else {
-      // franjas centrales del capó
-      poly([[0.6, 0], [0.995, 0], [0.995, 0.1], [0.64, 0.1]], stripe);
-      poly([[0.62, 0.15], [0.98, 0.15], [0.98, 0.185], [0.65, 0.185]], stripe);
+    const { y0, Y } = band(2);
+    const X = (t) => t * W;
+    const poly = polyIn(X, Y), line = lineIn(X, Y);
+    g.save();
+    g.beginPath(); g.rect(0, y0, W, RH); g.clip();
+    // cubierta gris
+    g.fillStyle = col('grey'); g.fillRect(0, y0, W, RH);
+    // paredes de la consola bajo el asiento: negro brillante con acento lima
+    poly([[0.045, 0], [0.56, 0], [0.56, 0.5], [0.045, 0.5]], 'hull');
+    // (la pared vertical de la consola ocupa v ~0.39-0.45: un filete en su borde superior
+    // y una cuña junto a la popa)
+    poly([[0.17, 0.392], [0.47, 0.392], [0.43, 0.405], [0.21, 0.405]], 'accent');
+    poly([[0.055, 0.39], [0.13, 0.39], [0.075, 0.46]], 'accent');
+    // capó y paneles laterales en pintura metalica
+    poly([[0.535, 0.55], [0.545, 0], [0.905, 0], [0.925, 0.2], [0.905, 0.48], [0.865, 0.74], [0.78, 0.95], [0.6, 0.95], [0.55, 0.85]], 'cowl');
+    // juntas de los paneles facetados (capó / panel lateral / quilla del capó)
+    const sw = Math.max(1.5, RH * 0.008);
+    line([[0.6, 0.95], [0.66, 0.62], [0.905, 0.48]], 'seam', sw);
+    line([[0.64, 0.3], [0.92, 0.26]], 'seam', sw * 0.8, 0.8);
+    line([[0.545, 0.55], [0.61, 0.46], [0.66, 0.62]], 'seam', sw);
+    // galones lima apuntando a la proa y rejillas negras en el morro gris
+    for (const [t0, k] of [[0.902, 1], [0.928, 0.8]]) {
+      poly([[t0, 0.9 * k], [t0 + 0.022, 0.06], [t0 + 0.034, 0.06], [t0 + 0.012, 0.9 * k]], 'accent');
     }
-    // junta del capó (portón de la guantera)
-    g.strokeStyle = 'rgba(10,12,16,0.75)'; g.lineWidth = RH * 0.012;
-    g.beginPath();
-    g.moveTo(X(0.66), Y(0.3)); g.lineTo(X(0.66), Y(0.52));
-    g.quadraticCurveTo(X(0.67), Y(0.72), X(0.72), Y(0.74));
-    g.lineTo(X(0.9), Y(0.7)); g.quadraticCurveTo(X(0.95), Y(0.62), X(0.955), Y(0.3));
-    g.stroke();
-    // tomas de aire laterales
-    g.fillStyle = '#0b0c0f';
-    for (let i = 0; i < 4; i++) {
-      const t0 = 0.69 + i * 0.022;
-      poly([[t0, 0.56], [t0 + 0.012, 0.56], [t0 + 0.02, 0.68], [t0 + 0.008, 0.68]], '#0b0c0f');
+    for (let i = 0; i < 2; i++) {
+      const t0 = 0.958 + i * 0.016;
+      poly([[t0, 0.3], [t0 + 0.012, 0.3], [t0 + 0.012, 0.78], [t0, 0.78]], 'grille');
     }
-    // faros ahumados en la proa con tira LED
-    poly([[0.86, 0.36], [0.95, 0.26], [0.975, 0.4], [0.95, 0.62], [0.88, 0.66]], '#16181d');
-    poly([[0.87, 0.6], [0.94, 0.56], [0.95, 0.6], [0.88, 0.64]], o.deck !== undefined ? '#3fd6ff' : stripe);
-    // la consola bajo el asiento y la popa
-    poly([[0, 0], [0.05, 0], [0.05, 0.92], [0, 0.92]], shade(o.body, 0.92));
+    // junta de la guantera del capó
+    line([[0.7, 0.04], [0.7, 0.24], [0.88, 0.22], [0.89, 0.04]], 'seam', sw * 0.7, 0.7);
+    g.restore();
   }
-  const t = new THREE.CanvasTexture(cv);
-  t.colorSpace = THREE.SRGBColorSpace;
-  t.anisotropy = 8;
-  return t;
-}
 
-// baldosa de fibra de carbono en sarga para pintar zonas del canvas
-function carbonTile(tow = 4) {
-  const n = 8, S = n * tow;
-  const c = document.createElement('canvas');
-  c.width = c.height = S;
-  const g = c.getContext('2d');
-  g.fillStyle = '#0c0d10';
-  g.fillRect(0, 0, S, S);
-  for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
-    const warp = ((i + j) & 3) < 2;
-    const x = i * tow, y = j * tow;
-    const grd = warp ? g.createLinearGradient(x, 0, x + tow, 0) : g.createLinearGradient(0, y, 0, y + tow);
-    grd.addColorStop(0, '#111317'); grd.addColorStop(0.55, '#3a3f48'); grd.addColorStop(1, '#101215');
-    g.fillStyle = grd;
-    g.fillRect(x, y, tow, tow);
+  // ---------- uso: arañazos finos en el casco y polvo en la cubierta ----------
+  const R = rng(97);
+  for (let row = 0; row < 3; row++) {
+    const { y0 } = band(row);
+    for (let i = 0; i < 70; i++) {
+      const x = R() * W, y = y0 + R() * RH, L = (4 + R() * 26) * (W / 1024), a = (R() - 0.5) * 0.5;
+      g.beginPath(); g.moveTo(x, y); g.lineTo(x + Math.cos(a) * L, y + Math.sin(a) * L);
+      g.strokeStyle = albedo ? 'rgba(170,176,184,0.10)' : 'rgba(60,170,0,0.5)';
+      g.lineWidth = Math.max(1, W / 2048); g.stroke();
+    }
   }
-  return c;
-}
-
-function roundRect(g, x, y, w, h, r) {
-  g.beginPath();
-  g.moveTo(x + r, y); g.lineTo(x + w - r, y); g.quadraticCurveTo(x + w, y, x + w, y + r);
-  g.lineTo(x + w, y + h - r); g.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
-  g.lineTo(x + r, y + h); g.quadraticCurveTo(x, y + h, x, y + h - r);
-  g.lineTo(x, y + r); g.quadraticCurveTo(x, y, x + r, y);
-  g.closePath();
 }
 
 // Alfombrilla antideslizante de los reposapiés (surcos en diamante).
@@ -169,15 +157,22 @@ export function makeMatTexture() {
   const cv = document.createElement('canvas');
   cv.width = cv.height = S;
   const g = cv.getContext('2d');
-  g.fillStyle = '#1b1d22'; g.fillRect(0, 0, S, S);
-  g.strokeStyle = '#0c0d10'; g.lineWidth = 5;
+  // espuma gris clara con surcos en diamante (como las alfombrillas de las motos de carreras)
+  g.fillStyle = '#9ea4ab'; g.fillRect(0, 0, S, S);
+  g.strokeStyle = '#6c727a'; g.lineWidth = 6;
   for (let i = -S; i < 2 * S; i += 32) {
     g.beginPath(); g.moveTo(i, 0); g.lineTo(i + S, S); g.stroke();
     g.beginPath(); g.moveTo(i, S); g.lineTo(i + S, 0); g.stroke();
   }
-  g.strokeStyle = 'rgba(255,255,255,0.05)'; g.lineWidth = 1.5;
+  g.strokeStyle = 'rgba(255,255,255,0.22)'; g.lineWidth = 2;
   for (let i = -S; i < 2 * S; i += 32) {
-    g.beginPath(); g.moveTo(i + 3, 0); g.lineTo(i + S + 3, S); g.stroke();
+    g.beginPath(); g.moveTo(i + 4, 0); g.lineTo(i + S + 4, S); g.stroke();
+  }
+  // suciedad suave
+  for (let i = 0; i < 160; i++) {
+    const x = (i * 97) % S, y = (i * 61 + (i * i) % 37) % S;
+    g.fillStyle = 'rgba(40,44,50,0.05)';
+    g.beginPath(); g.arc(x, y, 6 + (i % 9), 0, Math.PI * 2); g.fill();
   }
   matTex = new THREE.CanvasTexture(cv);
   matTex.wrapS = matTex.wrapT = THREE.RepeatWrapping;
@@ -186,32 +181,43 @@ export function makeMatTexture() {
   return matTex;
 }
 
-// Tapiceria del asiento: vinilo negro con paneles laterales de color y costuras.
-export function makeSeatTexture(stripeHex, W = 512) {
+// Tapiceria del asiento: vinilo gris oscuro con paneles laterales gris claro, costuras y
+// base negra. Dos franjas (mitad derecha arriba, izquierda abajo); en cada una
+// v: 0 = centro superior .. 1 = base, u: 0 = popa .. 1 = frente (izq. invertida).
+export function makeSeatTexture(accentHex, W = 512) {
   const H = W / 2;
   const cv = document.createElement('canvas');
   cv.width = W; cv.height = H;
   const g = cv.getContext('2d');
-  // dos franjas (mitad derecha arriba, izquierda abajo); en cada una
-  // v: 0 = centro superior .. 1 = base, u: 0 = popa .. 1 = frente (izq. invertida)
   for (const right of [true, false]) {
     const y0 = right ? 0 : H / 2, RH = H / 2;
     const Y = (v) => y0 + v * RH;
-    g.fillStyle = '#17181c'; g.fillRect(0, y0, W, RH);
-    for (let x = W * 0.12; x < W * 0.86; x += W * 0.045) {
+    const X = (u) => (right ? u : 1 - u) * W;
+    g.fillStyle = '#3b3e44'; g.fillRect(0, y0, W, RH);
+    // pliegues del acolchado
+    for (let u = 0.12; u < 0.86; u += 0.045) {
+      const x = X(u);
       const grd = g.createLinearGradient(x - 6, 0, x + 6, 0);
-      grd.addColorStop(0, 'rgba(0,0,0,0)'); grd.addColorStop(0.5, 'rgba(0,0,0,0.55)'); grd.addColorStop(1, 'rgba(0,0,0,0)');
-      g.fillStyle = grd; g.fillRect(x - 6, Y(0), 12, RH * 0.42);
+      grd.addColorStop(0, 'rgba(0,0,0,0)'); grd.addColorStop(0.5, 'rgba(0,0,0,0.4)'); grd.addColorStop(1, 'rgba(0,0,0,0)');
+      g.fillStyle = grd; g.fillRect(x - 6, Y(0), 12, RH * 0.3);
     }
-    g.fillStyle = hex(stripeHex); g.fillRect(0, Y(0.56), W, RH * 0.3);
-    g.fillStyle = '#e8ebf0'; g.fillRect(0, Y(0.535), W, RH * 0.025);
-    g.fillStyle = '#0d0e11'; g.fillRect(0, Y(0.86), W, RH * 0.14);
-    g.strokeStyle = 'rgba(200,205,215,0.55)'; g.lineWidth = 1; g.setLineDash([5, 4]);
-    for (const v of [0.44, 0.6, 0.83]) { g.beginPath(); g.moveTo(0, Y(v)); g.lineTo(W, Y(v)); g.stroke(); }
+    // panel lateral gris claro que baja en diagonal hacia el frente y joroba trasera blanca
+    g.fillStyle = '#aab0b7';
+    g.beginPath();
+    g.moveTo(X(0), Y(0.42)); g.lineTo(X(0.55), Y(0.4)); g.lineTo(X(0.75), Y(0.55)); g.lineTo(X(1), Y(0.58));
+    g.lineTo(X(1), Y(0.86)); g.lineTo(X(0), Y(0.86)); g.closePath(); g.fill();
+    g.fillStyle = '#c9cdd2';
+    g.beginPath();
+    g.moveTo(X(0.0), Y(0.0)); g.lineTo(X(0.2), Y(0.0)); g.lineTo(X(0.16), Y(0.42)); g.lineTo(X(0.0), Y(0.42)); g.closePath(); g.fill();
+    // ribete del color de acento y base negra
+    g.fillStyle = hex(accentHex); g.fillRect(0, Y(0.86), W, RH * 0.025);
+    g.fillStyle = '#121316'; g.fillRect(0, Y(0.885), W, RH * 0.115);
+    g.strokeStyle = 'rgba(235,238,242,0.55)'; g.lineWidth = 1; g.setLineDash([5, 4]);
+    for (const v of [0.38, 0.83]) { g.beginPath(); g.moveTo(0, Y(v)); g.lineTo(W, Y(v)); g.stroke(); }
     g.setLineDash([]);
-    g.font = `italic 900 ${Math.round(RH * 0.17)}px "Saira", Arial, sans-serif`;
-    g.fillStyle = '#ffffff'; g.textAlign = 'center'; g.textBaseline = 'middle';
-    g.fillText('OLA TURBO', W * (right ? 0.25 : 0.75), Y(0.715));
+    g.font = `italic 900 ${Math.round(RH * 0.12)}px "Saira", Arial, sans-serif`;
+    g.fillStyle = '#2b2e33'; g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.fillText('OLA TURBO', X(0.42), Y(0.66));
   }
   const t = new THREE.CanvasTexture(cv);
   t.colorSpace = THREE.SRGBColorSpace;
@@ -235,4 +241,26 @@ export function makeGripTexture() {
   gripTex.wrapS = gripTex.wrapT = THREE.RepeatWrapping;
   gripTex.colorSpace = THREE.SRGBColorSpace;
   return gripTex;
+}
+
+// Grano fino de plastico inyectado (variacion suave de tono) para defensas y consola.
+let grainTex = null;
+export function makeGrainTexture() {
+  if (grainTex) return grainTex;
+  const S = 128;
+  const cv = document.createElement('canvas');
+  cv.width = cv.height = S;
+  const g = cv.getContext('2d');
+  const img = g.createImageData(S, S);
+  const R = rng(5);
+  for (let i = 0; i < S * S; i++) {
+    const v = 232 + Math.floor(R() * 23);
+    img.data[i * 4] = img.data[i * 4 + 1] = img.data[i * 4 + 2] = v;
+    img.data[i * 4 + 3] = 255;
+  }
+  g.putImageData(img, 0, 0);
+  grainTex = new THREE.CanvasTexture(cv);
+  grainTex.wrapS = grainTex.wrapT = THREE.RepeatWrapping;
+  grainTex.colorSpace = THREE.SRGBColorSpace;
+  return grainTex;
 }

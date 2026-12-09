@@ -74,6 +74,16 @@ async function boot() {
   const cubeRT = new THREE.WebGLCubeRenderTarget(256, { type: THREE.HalfFloatType });
   cubeRT.fromEquirectangularTexture(renderer, sky.texture);
   const envMap = cubeRT.texture;
+  // reflejos dinamicos de las motos y los guantes: cubo del entorno real (cielo, isla, agua y
+  // rivales) capturado alrededor del jugador, una cara por fotograma, y prefiltrado por
+  // rugosidad (PMREM) al completar las seis caras
+  const ENV_RES = quality >= 1 ? 256 : 128;
+  const liveEnvRT = new THREE.WebGLCubeRenderTarget(ENV_RES, { type: THREE.HalfFloatType, generateMipmaps: false });
+  for (let f = 0; f < 6; f++) { renderer.setRenderTarget(liveEnvRT, f); renderer.clear(); }
+  renderer.setRenderTarget(null);
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  const liveEnvPM = pmrem.fromCubemap(liveEnvRT.texture);
+  const liveEnv = liveEnvPM.texture;
   const dome = createSkyDome(sky.texture, fogSrgb);
   scene.add(dome);
 
@@ -120,8 +130,9 @@ async function boot() {
     { name: 'Bruno', number: '58', stripe: 0xff8a2a, side: 0x2a1c10, suit: 0x2c241d, vest: 0xff8a2a, helmet: 0x111111, color: '#ffa04a', skill: 0.945 },
   ];
   const crafts = [];
-  const playerParts = buildJetski({ body: 0xf4f6f8, stripe: 0x2b5cff, side: 0x15171c, deck: 0x1b2a6e, bottom: 0x23262d, player: true, number: '07', hq: quality >= 1, lowTex: quality < 1 }, envMap);
-  const playerRider = buildPlayerRider(envMap);
+  const PLAYER_LOOK = { cowl: 0x078fa8, accent: 0xc6ef1d, decal: 0x17a6da };
+  const playerParts = buildJetski({ ...PLAYER_LOOK, player: true, number: '07', hq: quality >= 1, lowTex: quality < 1 }, liveEnv);
+  const playerRider = buildPlayerRider(liveEnv);
   playerRider.visible = false;
   playerParts.body.add(playerRider);
   const player = new Craft({ name: 'Tú', parts: playerParts, isPlayer: true, color: '#ffffff' });
@@ -129,7 +140,7 @@ async function boot() {
   crafts.push(player);
   scene.add(playerParts.root);
   RIVALS.forEach((r, i) => {
-    const parts = buildJetski({ body: 0xf6f6f6, bottom: 0x2a2c31, ...r, lowTex: quality < 1 }, envMap);
+    const parts = buildJetski({ ...r, lowTex: quality < 1 }, liveEnv);
     const c = new Craft({ name: r.name, parts, color: r.color, skill: r.skill });
     c.lane = [-6, 5, -2, 7, -8][i];
     c.lanePhase = i * 1.7;
@@ -139,8 +150,9 @@ async function boot() {
   });
   const rivals = crafts.slice(1);
   const hullCol = new THREE.Color(), riderCol = new THREE.Color();
-  water.setCraftColors(0, hullCol.set(0xf4f6f8).lerp(new THREE.Color(0x1b2a6e), 0.25), riderCol.set(0x2a54b8));
-  RIVALS.forEach((r, i) => water.setCraftColors(i + 1, hullCol.set(0xf6f6f6).lerp(new THREE.Color(r.stripe), 0.22), riderCol.set(r.vest).lerp(new THREE.Color(r.suit), 0.4)));
+  // color medio de cada moto para sus reflejos trazados en el agua: casco negro y capó de color
+  water.setCraftColors(0, hullCol.set(0x111316).lerp(new THREE.Color(PLAYER_LOOK.cowl), 0.3), riderCol.set(0x2a54b8));
+  RIVALS.forEach((r, i) => water.setCraftColors(i + 1, hullCol.set(0x111316).lerp(new THREE.Color(r.stripe), 0.3), riderCol.set(r.vest).lerp(new THREE.Color(r.suit), 0.4)));
 
   // espejos retrovisores con la vista trasera real (calidad alta); en Quest reflejan el cielo
   let mirrorView = null;
@@ -175,11 +187,11 @@ async function boot() {
   try {
     for (const side of ['right', 'left']) {
       const s = side === 'right' ? 1 : -1;
-      const h = await createGloveHand(side, 'bar', envMap);
+      const h = await createGloveHand(side, 'bar', liveEnv);
       mountOnBar(h, playerParts.gripAnchors[side], new THREE.Vector3(0.12 * s, -0.08, 1));
       barHands[side] = h;
       playerParts.gloves.push(playerParts.gripAnchors[side]);
-      handsVR[side] = await createGloveHand(side, 'controller', envMap);
+      handsVR[side] = await createGloveHand(side, 'controller', liveEnv);
     }
   } catch (err) {
     console.warn('Guantes de respaldo:', err);
@@ -230,6 +242,35 @@ async function boot() {
   if (quality >= 1) rivals.forEach((c) => shadowify(c.parts.root));
   const wakes = createWakes(crafts.length, water.uniforms.uFoam.value, fogSrgb, FOG_D);
   scene.add(wakes.mesh);
+
+  // captura del cubo de entorno desde el centro de la moto del jugador (sin ella, sus manos,
+  // el HUD ni las gotas cercanas, que taparian todo el cubo)
+  const envCam = new THREE.CubeCamera(0.3, 6000, liveEnvRT);
+  const envHide = [playerParts.root, spray.mesh];
+  const env = { face: 0, frame: 0, every: quality >= 1 ? 1 : 4 };
+  function captureEnv(faces) {
+    const xrOn = renderer.xr.enabled, prev = renderer.getRenderTarget(), shAuto = renderer.shadowMap.autoUpdate;
+    renderer.xr.enabled = false;
+    renderer.shadowMap.autoUpdate = false;
+    if (envCam.coordinateSystem !== renderer.coordinateSystem) {
+      envCam.coordinateSystem = renderer.coordinateSystem;
+      envCam.updateCoordinateSystem();
+    }
+    envCam.position.set(player.x, player.y + 0.95, player.z);
+    envCam.updateMatrixWorld(true);
+    const vis = envHide.map((o) => o.visible);
+    for (const o of envHide) o.visible = false;
+    for (const f of faces) {
+      renderer.setRenderTarget(liveEnvRT, f);
+      renderer.render(scene, envCam.children[f]);
+    }
+    envHide.forEach((o, i) => { o.visible = vis[i]; });
+    renderer.setRenderTarget(prev);
+    renderer.xr.enabled = xrOn;
+    renderer.shadowMap.autoUpdate = shAuto;
+    // al cerrar el ciclo se vuelve a prefiltrar, fuera del render principal
+    if (faces.includes(5)) pmrem.fromCubemap(liveEnvRT.texture, liveEnvPM);
+  }
 
   const audio = createAudio();
   const input = createInput();
@@ -738,25 +779,34 @@ async function boot() {
     if (xr && session && session.renderState.baseLayer) viewH.set(0, session.renderState.baseLayer.framebufferHeight);
     else renderer.getDrawingBufferSize(viewH).set(0, viewH.y);
 
+    // reflejos: una cara del cubo de entorno por fotograma (cada cuatro en calidad baja/Quest)
+    if (++env.frame % env.every === 0) {
+      captureEnv([env.face]);
+      env.face = (env.face + 1) % 6;
+    }
+
     // vista trasera para los espejos (en fotogramas alternos y solo en primera persona)
     if (mirrorView && state.cam === 'fp' && (mirrorView.n++ & 1) === 0) {
-      const xrOn = renderer.xr.enabled, prev = renderer.getRenderTarget();
+      const xrOn = renderer.xr.enabled, prev = renderer.getRenderTarget(), shAuto = renderer.shadowMap.autoUpdate;
       renderer.xr.enabled = false;
+      renderer.shadowMap.autoUpdate = false;
       renderer.setRenderTarget(mirrorView.rt);
       renderer.render(scene, mirrorView.cam);
       renderer.setRenderTarget(prev);
       renderer.xr.enabled = xrOn;
+      renderer.shadowMap.autoUpdate = shAuto;
     }
 
     renderer.render(scene, camera);
   }
 
+  captureEnv([0, 1, 2, 3, 4, 5]);
   renderer.setAnimationLoop(frame);
   ui.loading.hidden = true;
   showMenu();
 
   // ganchos para pruebas automaticas
-  window.__game = { state, player, crafts, track, terrain, startRace, enterVR, renderer, scene, camera, spray, input, toggleCam, water, islandLight, hf, sun };
+  window.__game = { state, player, crafts, track, terrain, startRace, enterVR, renderer, scene, camera, spray, input, toggleCam, water, islandLight, hf, sun, captureEnv, liveEnvRT, liveEnv };
 }
 
 boot().catch((e) => {
