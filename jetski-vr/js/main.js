@@ -9,6 +9,7 @@ import { createTerrain } from './terrain.js';
 import { createWater } from './water.js';
 import { createProps } from './props.js';
 import { buildJetski, buildPlayerRider, gloveGeometry, EYE, GRIP_X, GRIP_Y, GRIP_Z } from './jetski.js';
+import { createGloveHand, mountOnBar } from './hands.js';
 import { Craft, collideCrafts, LAPS } from './craft.js';
 import { driveAI } from './ai.js';
 import { createSpray, emitCraftSpray, emitSplash, createWakes } from './effects.js';
@@ -17,7 +18,7 @@ import { createAudio } from './audio.js';
 import { createInput } from './input.js';
 
 const PAGES_URL = 'https://togashi16.github.io/QuestNitidez/';
-const FLAT_EYE = new THREE.Vector3(0, -0.13, 0.04), FLAT_PITCH = -0.19;
+const FLAT_EYE = new THREE.Vector3(0, -0.22, -0.13), FLAT_PITCH = -0.25;
 const $ = (id) => document.getElementById(id);
 const ui = {
   loading: $('loading'), progress: $('progress'), menu: $('menu'), vrBtn: $('btn-vr'), playBtn: $('btn-play'),
@@ -82,15 +83,15 @@ async function boot() {
 
   await say('Preparando las motos de agua…');
   const RIVALS = [
-    { name: 'Marina', stripe: 0xffc400, side: 0x1b1b1b, suit: 0x23252b, vest: 0xffc400, helmet: 0xffd400, color: '#ffd400', skill: 0.99 },
-    { name: 'Kai', stripe: 0xe8322b, side: 0x1c1c1c, suit: 0x2a2a2a, vest: 0xe8322b, helmet: 0xffffff, color: '#ff5a48', skill: 0.98 },
-    { name: 'Tiago', stripe: 0x22c06a, side: 0x14361f, suit: 0x1f2a24, vest: 0x22c06a, helmet: 0x22c06a, color: '#4be37a', skill: 0.97 },
-    { name: 'Leia', stripe: 0xff6fb0, side: 0x2a1b26, suit: 0x2b1d2a, vest: 0xff6fb0, helmet: 0xffffff, color: '#ff8cc3', skill: 0.96 },
-    { name: 'Bruno', stripe: 0xff8a2a, side: 0x2a1c10, suit: 0x2c241d, vest: 0xff8a2a, helmet: 0x111111, color: '#ffa04a', skill: 0.945 },
+    { name: 'Marina', number: '12', stripe: 0xffc400, side: 0x1b1b1b, suit: 0x23252b, vest: 0xffc400, helmet: 0xffd400, color: '#ffd400', skill: 0.99 },
+    { name: 'Kai', number: '23', stripe: 0xe8322b, side: 0x1c1c1c, suit: 0x2a2a2a, vest: 0xe8322b, helmet: 0xffffff, color: '#ff5a48', skill: 0.98 },
+    { name: 'Tiago', number: '31', stripe: 0x22c06a, side: 0x14361f, suit: 0x1f2a24, vest: 0x22c06a, helmet: 0x22c06a, color: '#4be37a', skill: 0.97 },
+    { name: 'Leia', number: '44', stripe: 0xff6fb0, side: 0x2a1b26, suit: 0x2b1d2a, vest: 0xff6fb0, helmet: 0xffffff, color: '#ff8cc3', skill: 0.96 },
+    { name: 'Bruno', number: '58', stripe: 0xff8a2a, side: 0x2a1c10, suit: 0x2c241d, vest: 0xff8a2a, helmet: 0x111111, color: '#ffa04a', skill: 0.945 },
   ];
   const crafts = [];
-  const playerParts = buildJetski({ body: 0xf4f6f8, stripe: 0x2b5cff, side: 0x15171c, bottom: 0x23262d, player: true }, envMap);
-  const playerRider = buildPlayerRider();
+  const playerParts = buildJetski({ body: 0xf4f6f8, stripe: 0x2b5cff, side: 0x15171c, bottom: 0x23262d, player: true, number: '07', hq: quality >= 1, lowTex: quality < 1 }, envMap);
+  const playerRider = buildPlayerRider(envMap);
   playerRider.visible = false;
   playerParts.body.add(playerRider);
   const player = new Craft({ name: 'Tú', parts: playerParts, isPlayer: true, color: '#ffffff' });
@@ -98,7 +99,7 @@ async function boot() {
   crafts.push(player);
   scene.add(playerParts.root);
   RIVALS.forEach((r, i) => {
-    const parts = buildJetski({ body: 0xf6f6f6, bottom: 0x2a2c31, ...r }, envMap);
+    const parts = buildJetski({ body: 0xf6f6f6, bottom: 0x2a2c31, ...r, lowTex: quality < 1 }, envMap);
     const c = new Craft({ name: r.name, parts, color: r.color, skill: r.skill });
     c.lane = [-6, 5, -2, 7, -8][i];
     c.lanePhase = i * 1.7;
@@ -121,8 +122,30 @@ async function boot() {
   camera.position.copy(FLAT_EYE);
   camera.rotation.x = FLAT_PITCH;
 
-  // guantes VR que siguen a los mandos
-  const gloveMat = new THREE.MeshLambertMaterial({ vertexColors: true });
+  // guantes: malla de mano articulada cerrada sobre los puños (pantalla) o los mandos (VR)
+  await say('Cosiendo los guantes…');
+  const handsVR = {};
+  const barHands = {};
+  playerParts.gloves = [];
+  try {
+    for (const side of ['right', 'left']) {
+      const s = side === 'right' ? 1 : -1;
+      const h = await createGloveHand(side, 'bar', envMap);
+      mountOnBar(h, playerParts.gripAnchors[side], new THREE.Vector3(0.12 * s, -0.08, 1));
+      barHands[side] = h;
+      playerParts.gloves.push(playerParts.gripAnchors[side]);
+      handsVR[side] = await createGloveHand(side, 'controller', envMap);
+    }
+  } catch (err) {
+    console.warn('Guantes de respaldo:', err);
+    const gloveMat = new THREE.MeshLambertMaterial({ vertexColors: true });
+    playerParts.gloves = [1, -1].map((s) => {
+      const g = new THREE.Mesh(gloveGeometry(s, true), gloveMat);
+      g.position.set(GRIP_X * s, 0.005, 0);
+      playerParts.bars.add(g);
+      return g;
+    });
+  }
   const grips = [];
   for (let i = 0; i < 2; i++) {
     const grip = renderer.xr.getControllerGrip(i);
@@ -131,11 +154,15 @@ async function boot() {
       grip.userData.hand = e.data.handedness;
       grip.clear();
       const right = e.data.handedness === 'right';
-      const g = new THREE.Mesh(gloveGeometry(right ? 1 : -1, false), gloveMat);
-      const m = new THREE.Matrix4().makeBasis(
-        new THREE.Vector3(0, 0, right ? 1 : -1), new THREE.Vector3(right ? 1 : -1, 0, 0), new THREE.Vector3(0, 1, 0));
-      g.quaternion.setFromRotationMatrix(m);
-      grip.add(g);
+      const h = handsVR[right ? 'right' : 'left'];
+      if (h) {
+        grip.add(h.group);
+      } else {
+        const g = new THREE.Mesh(gloveGeometry(right ? 1 : -1, false), new THREE.MeshLambertMaterial({ vertexColors: true }));
+        g.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(
+          new THREE.Vector3(0, 0, right ? 1 : -1), new THREE.Vector3(right ? 1 : -1, 0, 0), new THREE.Vector3(0, 1, 0)));
+        grip.add(g);
+      }
     });
     grip.addEventListener('disconnected', () => { grip.userData.hand = null; grip.clear(); });
     offset.add(grip);
@@ -454,6 +481,14 @@ async function boot() {
       }
       playerParts.gloves.forEach((g) => (g.visible = !xr || handlebar));
       grips.forEach((g) => g.children.forEach((m) => (m.visible = !handlebar)));
+      // dedos: gatillo -> indice, agarre -> resto de la mano
+      if (xr) {
+        for (const side of ['left', 'right']) {
+          const h = handsVR[side];
+          if (h) h.setGrip(0.25 + 0.75 * inp.squeeze[side], 0.15 + 0.85 * inp.trig[side]);
+        }
+      }
+      if (barHands.right) barHands.right.setGrip(1, 0.82 + 0.18 * (xr ? inp.trig.right : inp.throttle));
 
       if (state.mode === 'finished' || (state.autopilot && drivable)) {
         driveAI(player, track, dt, sea.time, 0);

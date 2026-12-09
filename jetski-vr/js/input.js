@@ -30,7 +30,7 @@ export function createInput() {
 
   // xrSources: session.inputSources (o null)
   function read(xrSources) {
-    const out = { throttle: 0, brake: 0, steer: 0, turbo: false, actions: new Set(), squeeze: { left: 0, right: 0 }, stickUsed: false };
+    const out = { throttle: 0, brake: 0, steer: 0, turbo: false, actions: new Set(), squeeze: { left: 0, right: 0 }, trig: { left: 0, right: 0 }, stickUsed: false };
     const k = (c) => keys.has(c);
     // teclado
     if (k('KeyW') || k('ArrowUp')) out.throttle = 1;
@@ -80,6 +80,7 @@ export function createInput() {
         if (hand === 'right') {
           out.throttle = Math.max(out.throttle, b(0));
           out.squeeze.right = b(1);
+          out.trig.right = b(0);
           if (b(4) > 0.5) out.turbo = true;
           if (edge(0)) out.actions.add('trigger');
           if (edge(4)) out.actions.add('free');
@@ -87,6 +88,7 @@ export function createInput() {
         } else if (hand === 'left') {
           out.brake = Math.max(out.brake, b(0));
           out.squeeze.left = b(1);
+          out.trig.left = b(0);
           if (edge(4)) out.actions.add('menu');
           if (edge(5)) out.actions.add('reset');
           if (b(3) > 0.5) out.turbo = true;

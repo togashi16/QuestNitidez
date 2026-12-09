@@ -26,6 +26,8 @@ Carrera de motos de agua en realidad virtual para Meta Quest, en una bahía trop
 
 Está hecho con WebXR + three.js (carpeta `jetski-vr/`), así que se juega desde el **navegador de las Quest**, sin instalar nada.
 
+La moto de agua es un modelo de carreras detallado: casco en V profunda con pantoques, reposapiés hundidos con alfombrilla antideslizante, borda con defensa de goma, capó con tomas de aire y faros, asiento tapizado con costuras, manillar con puños de goma estriada, mandos y gatillo de acelerador, espejos, tobera y placa de planeo. La pintura usa materiales PBR con barniz y cada moto lleva su decoración y número. Las manos son una malla de mano articulada real que se cierra sobre los puños (o sobre los mandos en VR, donde los dedos siguen al gatillo y al grip) con guantes de carreras: dorso blanco perforado, palma con silicona antideslizante, protector de nudillos y puño con velcro.
+
 ## Jugar en las gafas
 1. Activa GitHub Pages una sola vez: en GitHub, **Settings → Pages → Build and deployment → Source: Deploy from a branch → `gh-pages` / `(root)`**. El workflow "Publicar juego VR" sube el juego a la rama `gh-pages` cada vez que hay cambios en `main`.
 2. En las Quest abre el navegador y entra en **https://togashi16.github.io/QuestNitidez/**
@@ -50,3 +52,7 @@ En las Quest se usa automáticamente un nivel de detalle más ligero para ir flu
 
 ## Probar en la PC
 Desde la carpeta `jetski-vr/` ejecuta un servidor local (por ejemplo `npx http-server`) y abre la dirección que muestra.
+
+## Créditos
+- Malla de la mano: perfil `generic-hand` de [WebXR Input Profiles](https://github.com/immersive-web/webxr-input-profiles) (W3C), licencia W3C Software and Document License; ver `jetski-vr/models/LICENSE-hands.md`.
+- [three.js](https://threejs.org) y su `GLTFLoader` (licencia MIT).
