@@ -232,9 +232,9 @@ export function createWater({ skyTex, normalMap, causTex, foamTex, hf, light, su
         vec4 n1 = texture2D(uNormalMap, p * 0.027 + vec2(uTime * 0.012, uTime * 0.006));
         vec4 n2 = texture2D(uNormalMap, ROT1 * p * 0.071 + vec2(-uTime * 0.017, uTime * 0.021));
         vec4 n3 = texture2D(uNormalMap, ROT2 * p * 0.19 + vec2(uTime * 0.034, -uTime * 0.025));
-        vec2 s1 = (n1.xy * 2.0 - 1.0) / (n1.z * 2.0 - 1.0);
-        vec2 s2 = ((n2.xy * 2.0 - 1.0) / (n2.z * 2.0 - 1.0)) * ROT1;
-        vec2 s3 = ((n3.xy * 2.0 - 1.0) / (n3.z * 2.0 - 1.0)) * ROT2;
+        vec2 s1 = (n1.xy * 2.0 - 1.0) / max(n1.z * 2.0 - 1.0, 0.1);
+        vec2 s2 = ((n2.xy * 2.0 - 1.0) / max(n2.z * 2.0 - 1.0, 0.1)) * ROT1;
+        vec2 s3 = ((n3.xy * 2.0 - 1.0) / max(n3.z * 2.0 - 1.0, 0.1)) * ROT2;
         float fade = 1.0 / (1.0 + dist * 0.012);
         vec2 slope = (s1 * 0.85 + s2 * 0.6 + s3 * 0.42 * fade) * (0.6 * fade + 0.12);
         vec3 N = normalize(vN + vec3(slope.x, 0.0, slope.y));

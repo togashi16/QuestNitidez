@@ -79,13 +79,30 @@ async function boot() {
   // rugosidad (PMREM) al completar las seis caras
   const ENV_RES = quality >= 1 ? 256 : 128;
   const liveEnvRT = new THREE.WebGLCubeRenderTarget(ENV_RES, { type: THREE.HalfFloatType, generateMipmaps: false });
-  for (let f = 0; f < 6; f++) { renderer.setRenderTarget(liveEnvRT, f); renderer.clear(); }
-  renderer.setRenderTarget(null);
+  const envCam = new THREE.CubeCamera(0.3, 6000, liveEnvRT);
+  const dome = createSkyDome(sky.texture, fogSrgb);
+  // el cubo arranca con el cielo (no en negro): asi las motos nunca se ven oscuras mientras
+  // llega la primera captura del entorno real
+  const seedScene = new THREE.Scene();
+  seedScene.add(dome);
+  envCam.update(renderer, seedScene);
+  scene.add(dome);
   const pmrem = new THREE.PMREMGenerator(renderer);
   const liveEnvPM = pmrem.fromCubemap(liveEnvRT.texture);
   const liveEnv = liveEnvPM.texture;
-  const dome = createSkyDome(sky.texture, fogSrgb);
-  scene.add(dome);
+  // un texel no finito (NaN o infinito de algun shader en ciertas GPU moviles) se extenderia por
+  // todo el mapa prefiltrado al desenfocarlo y dejaria negras todas las motos: se anula al copiarlo
+  const cubeMat = pmrem._cubemapMaterial;
+  const CUBE_READ = 'gl_FragColor = textureCube( envMap, vec3( flipEnvMap * vOutputDirection.x, vOutputDirection.yz ) );';
+  if (cubeMat && cubeMat.fragmentShader.includes(CUBE_READ)) {
+    cubeMat.fragmentShader = cubeMat.fragmentShader.replace(CUBE_READ, `
+      vec3 c = textureCube( envMap, vec3( flipEnvMap * vOutputDirection.x, vOutputDirection.yz ) ).rgb;
+      float s = c.r + c.g + c.b;
+      c = ( isnan( s ) || isinf( s ) ) ? vec3( 0.0 ) : clamp( c, vec3( 0.0 ), vec3( 512.0 ) );
+      gl_FragColor = vec4( c, 1.0 );`);
+    cubeMat.needsUpdate = true;
+    pmrem.fromCubemap(liveEnvRT.texture, liveEnvPM);
+  }
 
   await say('Trazando el circuito de boyas…');
   const track = createTrack();
@@ -245,9 +262,11 @@ async function boot() {
 
   // captura del cubo de entorno desde el centro de la moto del jugador (sin ella, sus manos,
   // el HUD ni las gotas cercanas, que taparian todo el cubo)
-  const envCam = new THREE.CubeCamera(0.3, 6000, liveEnvRT);
   const envHide = [playerParts.root, spray.mesh];
-  const env = { face: 0, frame: 0, every: quality >= 1 ? 1 : 4 };
+  // full: captura completa (seis caras y prefiltrado) en el proximo fotograma, ya con todo colocado;
+  // se pide al arrancar y cada vez que la moto del jugador salta de sitio
+  const env = { face: 0, frame: 0, every: quality >= 1 ? 1 : 4, full: true };
+  const ALL_FACES = [0, 1, 2, 3, 4, 5];
   function captureEnv(faces) {
     const xrOn = renderer.xr.enabled, prev = renderer.getRenderTarget(), shAuto = renderer.shadowMap.autoUpdate;
     renderer.xr.enabled = false;
@@ -293,6 +312,7 @@ async function boot() {
       c.track(track, 0, false);
       wakes.reset(k, s.x, s.z);
     });
+    env.full = true;
   }
 
   function startRace(free = false) {
@@ -364,6 +384,7 @@ async function boot() {
     c.place(track.px[i], track.pz[i], Math.atan2(-track.tx[i], -track.tz[i]));
     c.idx = i;
     c.stuck = 0;
+    if (c === player) env.full = true;
   }
 
   // ---------- VR ----------
@@ -780,7 +801,12 @@ async function boot() {
     else renderer.getDrawingBufferSize(viewH).set(0, viewH.y);
 
     // reflejos: una cara del cubo de entorno por fotograma (cada cuatro en calidad baja/Quest)
-    if (++env.frame % env.every === 0) {
+    if (env.full) {
+      captureEnv(ALL_FACES);
+      env.full = false;
+      env.face = 0;
+      env.frame = 0;
+    } else if (++env.frame % env.every === 0) {
       captureEnv([env.face]);
       env.face = (env.face + 1) % 6;
     }
@@ -800,7 +826,6 @@ async function boot() {
     renderer.render(scene, camera);
   }
 
-  captureEnv([0, 1, 2, 3, 4, 5]);
   renderer.setAnimationLoop(frame);
   ui.loading.hidden = true;
   showMenu();
