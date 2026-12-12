@@ -18,7 +18,7 @@ def mods(tmp_path_factory):
 
 def test_local_y_remoto(mods):
     server, lan = mods
-    from fastapi.testclient import TestClient
+    from starlette.testclient import TestClient
 
     pc = TestClient(server.app)
     assert pc.get("/api/meta").json()["local"] is True
@@ -51,3 +51,21 @@ def test_local_y_remoto(mods):
     # IPv6 de bucle local y mapeada
     assert lan.is_local("::1") and lan.is_local("::ffff:127.0.0.1") and not lan.is_local("10.0.0.2")
     lan.set_enabled(False)
+
+
+def test_modo_app_android(mods, monkeypatch):
+    """En la app de Android el servidor está en el propio teléfono: hasta desde 127.0.0.1 hace
+    falta el código de la app (así otras apps del teléfono no pueden entrar)."""
+    server, lan = mods
+    from starlette.testclient import TestClient
+
+    monkeypatch.setattr(lan, "APP_TOKEN", "codigo-de-la-app")
+    app = TestClient(server.app, client=("127.0.0.1", 50000), follow_redirects=False)
+    assert app.get("/api/meta").status_code == 401
+    assert app.get("/").status_code == 401
+    r = app.get("/?k=codigo-de-la-app")
+    assert r.status_code == 303
+    meta = app.get("/api/meta").json()
+    assert meta["local"] is False  # sin el botón «Celular» dentro del teléfono
+    assert app.get("/api/lan").status_code == 403
+    assert app.get("/api/projects").status_code == 200

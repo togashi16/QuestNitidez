@@ -1,0 +1,14 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "jiter"
+# Sustituto en Python puro para Android (el jiter real está escrito en Rust y no hay versión
+# para Android). Solo lo usa el SDK de Anthropic para leer JSON parcial al transmitir.
+version = "0.19.0+animaprompt"
+description = "Sustituto mínimo de jiter en Python puro (AnimaPrompt para Android)"
+requires-python = ">=3.9"
+
+[tool.setuptools]
+packages = ["jiter"]

@@ -16,7 +16,7 @@ def client(tmp_path_factory):
     for m in [m for m in sys.modules if m.startswith("app")]:
         del sys.modules[m]
     server = importlib.import_module("app.server")
-    from fastapi.testclient import TestClient
+    from starlette.testclient import TestClient
     return TestClient(server.app)
 
 

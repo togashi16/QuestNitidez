@@ -1,0 +1,12 @@
+.gradle/
+build/
+app/build/
+local.properties
+*.iml
+.idea/
+# ffmpeg compilado y fuentes descargadas (los genera ffmpeg/build_ffmpeg.sh)
+ffmpeg/out/
+ffmpeg/src/
+# firma: nunca subir claves
+*.jks
+*.keystore

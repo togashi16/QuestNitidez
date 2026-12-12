@@ -1,12 +1,19 @@
-"""API web de AnimaPrompt (FastAPI) + interfaz en /."""
+"""API web de AnimaPrompt (FastAPI, o su versión mínima en Android) + interfaz en /."""
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
-from fastapi import Body, FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
-from fastapi.staticfiles import StaticFiles
+from starlette.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
+from starlette.staticfiles import StaticFiles
+
+try:
+    if os.environ.get("ANIMAPROMPT_MINIAPI"):
+        raise ImportError("forzado")
+    from fastapi import Body, FastAPI, File, Form, HTTPException, Request, UploadFile
+except ImportError:  # Android: sin pydantic 2
+    from .miniapi import Body, FastAPI, File, Form, HTTPException, Request, UploadFile
 
 from . import lan
 from . import settings as cfg
@@ -17,7 +24,7 @@ from .providers import PROVIDER_INFO, ProviderError
 from .store import Store, find_scene, new_id, new_project, new_scene
 from .styles import ASPECTS, CAMERAS, GRADES, RESOLUTIONS, STYLES, TRANSITIONS
 
-WEB_DIR = cfg.BUNDLE / "web"
+WEB_DIR = Path(os.environ.get("ANIMAPROMPT_WEB") or cfg.BUNDLE / "web")
 IMG_EXT = {"png", "jpg", "jpeg", "webp", "bmp"}
 VIDEO_EXT = {"mp4", "webm", "mov", "mkv", "gif", "avi", "m4v"}
 AUDIO_EXT = {"mp3", "wav", "ogg", "m4a", "aac", "flac"}

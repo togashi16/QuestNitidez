@@ -1,0 +1,20 @@
+# Paquetes de Python que van dentro de la app de Android (Chaquopy).
+# Sin FastAPI ni pydantic 2: en Android la app usa app/miniapi.py (Starlette puro), y el SDK de
+# Anthropic funciona con pydantic 1 (Python puro). jiter se sustituye por shims/jiter.
+starlette==1.7.0
+anyio==4.15.1
+typing_extensions==4.16.0
+uvicorn==0.54.0
+click==8.5.0
+h11==0.16.0
+python-multipart==0.0.32
+httpx==0.29.0
+httpcore==1.0.9
+certifi
+idna
+sniffio
+numpy
+pillow
+segno==1.6.6
+pydantic==1.10.27
+anthropic==2.20.0

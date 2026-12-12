@@ -37,7 +37,10 @@ def _client(settings: dict):
 
 
 def _create(settings: dict, **kwargs):
-    import anthropic
+    try:
+        import anthropic
+    except Exception as e:  # ImportError, o una dependencia que no carga en este sistema
+        raise StoryboardError(f"No se pudo cargar el paquete 'anthropic' ({e}).") from e
     c = settings.get("claude", {})
     model = c.get("model") or "claude-opus-5-5"
     effort = c.get("effort") or "medium"

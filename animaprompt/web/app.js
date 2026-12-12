@@ -129,6 +129,33 @@ function bindMobile() {
   });
 }
 
+// ------------------------------------------------------------------ app de Android
+const ANDROID = window.AnimaAndroid || null;
+
+// Botón «atrás» del teléfono (lo llama la app): cierra lo que esté abierto.
+// Devuelve false si no había nada que cerrar (entonces la app pasa a segundo plano).
+window.apBack = () => {
+  if (!$("#modalBack").classList.contains("hidden")) { closeModal(); return true; }
+  if (!$("#mMenuBack").classList.contains("hidden")) { $("#mMenuBack").classList.add("hidden"); return true; }
+  if (S.region) { closeRegion(); return true; }
+  if (S.mobile && S.mtab && S.mtab !== "ver") { setMTab("ver"); return true; }
+  return false;
+};
+
+function bindAndroid() {
+  if (!ANDROID) return;
+  document.documentElement.classList.add("android");
+  const dl = $("#filmDownload");
+  const name = () => dl.download || "animacion.mp4";
+  dl.textContent = "💾 Guardar en el teléfono";
+  dl.addEventListener("click", e => {
+    e.preventDefault();
+    ANDROID.saveVideo(dl.getAttribute("href"), name());
+    toast("Guardando en Películas/AnimaPrompt…");
+  });
+  $("#filmShare").onclick = () => ANDROID.shareVideo(dl.getAttribute("href"), name());
+}
+
 async function init() {
   applyLayout();
   if (S.mobile) setMTab("ver");
@@ -136,6 +163,7 @@ async function init() {
   S.settings = await api("GET", "/api/settings");
   fillStaticSelects();
   bindUI();
+  bindAndroid();
   $("#btnPhone").classList.toggle("hidden", !S.meta.local);
   $("#mPhoneItem").classList.toggle("hidden", !S.meta.local);
   await loadProjects();
@@ -938,6 +966,7 @@ function renderFilm() {
   if (src !== S.filmKey) { S.filmKey = src; if (src) { fp.src = src; } else { fp.removeAttribute("src"); } fp.load(); }
   const dl = $("#filmDownload");
   dl.classList.toggle("hidden", !r);
+  $("#filmShare").classList.toggle("hidden", !r || !ANDROID);
   if (r) { dl.href = src; dl.download = `${(S.p.title || "animacion").replace(/[^\w\- ]+/g, "")}.mp4`; }
   $("#renderList").innerHTML = renders.map(x => `<div class="render-card ${x.id === S.renderSel ? "on" : ""}" data-rid="${x.id}">
     <img src="${media(x.thumb)}"><button class="del" data-delr="${x.id}" title="Borrar">✕</button>

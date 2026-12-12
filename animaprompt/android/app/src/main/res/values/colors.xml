@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="fondo">#FF0D0D15</color>
+    <color name="barra">#FF151522</color>
+    <color name="texto">#FFE8E8F2</color>
+    <color name="texto2">#FF9A9AB5</color>
+    <color name="acento">#FFE0569B</color>
+</resources>

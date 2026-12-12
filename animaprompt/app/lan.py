@@ -4,11 +4,16 @@ El servidor principal solo escucha en 127.0.0.1 (esta PC). Al activar el acceso 
 celular se abre un segundo servidor en 0.0.0.0:<puerto> con la misma aplicación. Cualquier
 petición que no venga de la propia PC necesita un código secreto, que va dentro del QR; el
 celular lo guarda en una cookie y no tiene que volver a escanearlo.
+
+En la app de Android (ANIMAPROMPT_APP_TOKEN) el servidor escucha en 127.0.0.1 del propio
+teléfono y toda petición necesita ese código, para que otras apps del teléfono no puedan
+entrar; la propia app lo pasa al abrir la interfaz.
 """
 from __future__ import annotations
 
 import hmac
 import ipaddress
+import os
 import secrets
 import socket
 import threading
@@ -18,6 +23,7 @@ from . import settings as cfg
 
 COOKIE = "ap_k"
 DEFAULT_PORT = 7861
+APP_TOKEN = os.environ.get("ANIMAPROMPT_APP_TOKEN") or ""
 
 _cache: dict = {}
 _lock = threading.RLock()
@@ -26,7 +32,7 @@ _lock = threading.RLock()
 # ------------------------------------------------------------------ quién puede entrar
 def is_local(host: str | None) -> bool:
     """Peticiones de esta misma PC (o del cliente de pruebas)."""
-    if not host:
+    if not host or APP_TOKEN:
         return False
     if host in ("testclient", "localhost"):
         return True
@@ -62,11 +68,11 @@ def _store(**changes):
 
 
 def token() -> str:
-    return _conf()["token"]
+    return APP_TOKEN or _conf()["token"]
 
 
 def enabled() -> bool:
-    return _conf()["enabled"]
+    return bool(APP_TOKEN) or _conf()["enabled"]
 
 
 def check(given: str | None) -> bool:

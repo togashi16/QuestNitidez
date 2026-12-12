@@ -19,7 +19,7 @@ BUNDLE = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
 ROOT = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).resolve().parent.parent
 DATA_DIR = Path(os.environ.get("ANIMAPROMPT_DATA") or ROOT / "datos").resolve()
 SETTINGS_FILE = DATA_DIR / "ajustes.json"
-WORKFLOWS_DIR = ROOT / "workflows"
+WORKFLOWS_DIR = Path(os.environ.get("ANIMAPROMPT_WORKFLOWS") or ROOT / "workflows")
 
 # Tareas que puede hacer un proveedor:
 #   t2i   texto -> imagen (imagen clave)

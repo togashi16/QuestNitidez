@@ -49,6 +49,23 @@ Desde el celular no se puede activar, desactivar ni cambiar ese código: solo de
 (**Cambiar código** desconecta a todos los celulares). El acceso queda activado al reiniciar
 hasta que pulses **Desactivar**. La dirección para el celular usa el puerto siguiente (7861).
 
+### App de Android (sin PC)
+`AnimaPrompt.apk` es el mismo programa funcionando **dentro del teléfono**: el motor (Python),
+ffmpeg y la interfaz van en la app, así que no hace falta la PC para nada.
+1. Copia `AnimaPrompt.apk` al teléfono y ábrelo. Android pedirá permiso para
+   **instalar apps de fuentes desconocidas** (es normal al instalar fuera de Play Store).
+2. Abre **AnimaPrompt**. La primera vez tarda unos segundos en preparar el motor.
+3. Para IA de verdad: **☰ → Ajustes IA**, elige Replicate o fal.ai y pega tu clave
+   (la generación se hace en sus servidores, así que hace falta internet). Sin clave, el modo
+   **Demo** funciona sin conexión para aprender el flujo. Claude (guion) también funciona con tu clave.
+4. Los vídeos se guardan en el teléfono con **💾 Guardar en el teléfono** (carpeta
+   *Películas/AnimaPrompt*) o se envían con **📤 Compartir**.
+
+Mientras genera, la app muestra una notificación «AnimaPrompt está activo» para que el trabajo
+siga aunque cambies de app o apagues la pantalla; desde ella puedes cerrarla del todo.
+Necesita Android 10 o más nuevo con procesador de 64 bits (arm64, la gran mayoría).
+ComfyUI solo sirve si tienes un servidor ComfyUI accesible desde el teléfono.
+
 ---
 
 ## 2. Proveedores de IA (Ajustes IA)
@@ -149,5 +166,21 @@ python -m pytest -q          # pruebas con el proveedor demo (sin red)
 pyinstaller AnimaPrompt.spec # crea dist/AnimaPrompt/AnimaPrompt.exe
 ```
 
-Estructura: `app/` (servidor FastAPI, proyectos, trabajos en segundo plano, ffmpeg, proveedores, acceso desde el celular en `lan.py`),
-`web/` (interfaz), `workflows/` (ComfyUI), `datos/` (tus proyectos y ajustes, se crea solo).
+**APK de Android** (`android/`, lo compila `.github/workflows/animaprompt-android.yml`):
+- [Chaquopy](https://chaquo.com/chaquopy/) mete Python 3.12 y el paquete `app/` en la app; la
+  interfaz es una vista web que abre el servidor local (solo `127.0.0.1` del teléfono, con un
+  código secreto por sesión: ver `ANIMAPROMPT_APP_TOKEN` en `lan.py`).
+- Sin FastAPI ni pydantic 2 (llevan código en Rust sin versión para Android): el servidor usa
+  `app/miniapi.py`, la misma API hecha con Starlette. Para probar ese modo en la PC:
+  `ANIMAPROMPT_MINIAPI=1 python -m pytest -q`. El SDK de Anthropic funciona con pydantic 1 y
+  `android/shims/jiter` (sustituto en Python puro).
+- ffmpeg + x264 se compilan con el NDK (`android/ffmpeg/build_ffmpeg.sh`) y van como
+  `libffmpeg.so`, que Android instala en la carpeta desde la que una app puede ejecutar programas.
+- Compilar: `gradle -p android assembleRelease` (con el NDK y Python 3.12 instalados; antes
+  `android/ffmpeg/build_ffmpeg.sh`). La prueba en emulador está en `android/ci/`.
+- Firma: si el repositorio tiene los secretos `ANIMA_KEYSTORE_B64` (el `.jks` en base64) y
+  `ANIMA_KEYSTORE_PASSWORD` (alias `animaprompt`), todas las versiones llevan la misma firma y
+  se actualizan sin desinstalar. Sin ellos, cada compilación usa una clave temporal.
+
+Estructura: `app/` (servidor FastAPI o `miniapi.py` en Android, proyectos, trabajos en segundo plano, ffmpeg, proveedores, acceso desde el celular en `lan.py`),
+`web/` (interfaz), `workflows/` (ComfyUI), `android/` (app de Android), `datos/` (tus proyectos y ajustes, se crea solo).

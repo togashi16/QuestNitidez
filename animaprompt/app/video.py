@@ -1,4 +1,5 @@
-"""Operaciones de vídeo con ffmpeg (incluido vía imageio-ffmpeg, no hace falta instalarlo)."""
+"""Operaciones de vídeo con ffmpeg (incluido vía imageio-ffmpeg, no hace falta instalarlo;
+en Android va dentro de la app y se indica con ANIMAPROMPT_FFMPEG)."""
 from __future__ import annotations
 
 import os
@@ -6,6 +7,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import numpy as np
@@ -47,7 +49,7 @@ def probe(path: str | Path) -> dict:
     proc = subprocess.run([ffmpeg(), "-hide_banner", "-i", str(path)], capture_output=True, text=True,
                           creationflags=_NO_WINDOW)
     err = proc.stderr or ""
-    info = {"duration": 0.0, "width": 0, "height": 0, "fps": 0.0, "has_audio": False, "codec": ""}
+    info = {"duration": 0.0, "width": 0, "height": 0, "fps": 0.0, "has_audio": False, "codec": "", "rotation": 0}
     m = re.search(r"Duration:\s*(\d+):(\d+):([\d.]+)", err)
     if m:
         info["duration"] = int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3))
@@ -64,6 +66,14 @@ def probe(path: str | Path) -> dict:
                 info["fps"] = float(m.group(1))
         if "Audio:" in line:
             info["has_audio"] = True
+    # Vídeos grabados con el celular en vertical: ffmpeg los gira al leerlos, así que el tamaño
+    # real es el girado.
+    m = re.search(r"rotation of (-?[\d.]+) degrees", err) or re.search(r"rotate\s*:\s*(-?\d+)", err)
+    if m:
+        rot = int(round(float(m.group(1)))) % 360
+        info["rotation"] = rot
+        if rot in (90, 270):
+            info["width"], info["height"] = info["height"], info["width"]
     return info
 
 
@@ -128,6 +138,12 @@ _FONT_CANDIDATES = [
     "C:/Windows/Fonts/segoeuib.ttf",
     "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
     "/Library/Fonts/Arial Bold.ttf",
+    # Android
+    "/system/fonts/Roboto-Bold.ttf",
+    "/system/fonts/NotoSans-Bold.ttf",
+    "/system/fonts/DroidSans-Bold.ttf",
+    "/system/fonts/Roboto-Regular.ttf",
+    "/system/fonts/DroidSans.ttf",
 ]
 
 
@@ -281,36 +297,70 @@ def concat_render(segments: list[tuple[Path, float]], joins: list[tuple[str, flo
         maps += ["-map", "[aout]"]
         audio_args = ["-c:a", "aac", "-b:a", "192k"]
     run([*inputs, "-filter_complex", ";".join(parts), *maps, "-t", f"{total:.3f}",
-         "-c:v", "libx264", "-preset", "medium", "-crf", crf, "-pix_fmt", "yuv420p", *audio_args,
+         "-c:v", "libx264", "-preset", os.environ.get("ANIMAPROMPT_X264_PRESET") or "medium", "-crf", crf,
+         "-pix_fmt", "yuv420p", *audio_args,
          "-movflags", "+faststart", out])
     return total
 
 
 # ---------------------------------------------------------------- escritura / lectura de fotogramas
 def write_frames(frames, out: str | Path, width: int, height: int, fps: int) -> Path:
-    """Escribe un iterable de arrays RGB (H, W, 3) uint8 como MP4."""
-    import imageio_ffmpeg
-    w = imageio_ffmpeg.write_frames(str(out), (width, height), fps=fps, codec="libx264", quality=None,
-                                    macro_block_size=2, pix_fmt_out="yuv420p",
-                                    output_params=["-crf", "18", "-preset", "veryfast", "-movflags", "+faststart"],
-                                    ffmpeg_log_level="error")
-    w.send(None)
-    for f in frames:
-        w.send(np.ascontiguousarray(f, dtype=np.uint8))
-    w.close()
+    """Escribe un iterable de arrays RGB (H, W, 3) uint8 como MP4 (por tubería a ffmpeg)."""
+    width, height = int(width), int(height)
+    cmd = [ffmpeg(), "-hide_banner", "-loglevel", "error", "-y",
+           "-f", "rawvideo", "-vcodec", "rawvideo", "-s", f"{width}x{height}", "-pix_fmt", "rgb24",
+           "-r", str(fps), "-i", "-", "-an", "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+           "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p",
+           "-movflags", "+faststart", str(out)]
+    with tempfile.TemporaryFile() as log:
+        proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=log,
+                                creationflags=_NO_WINDOW)
+        try:
+            for f in frames:
+                arr = np.asarray(f, dtype=np.uint8)
+                if arr.shape[:2] != (height, width):
+                    arr = np.asarray(Image.fromarray(arr[..., :3]).resize((width, height), Image.BILINEAR))
+                proc.stdin.write(np.ascontiguousarray(arr[..., :3]).tobytes())
+            proc.stdin.close()
+            code = proc.wait()
+        except BrokenPipeError:
+            code = proc.wait()
+        except BaseException:
+            proc.kill()
+            proc.wait()
+            raise
+        if code != 0:
+            log.seek(0)
+            tail = "\n".join(log.read().decode("utf-8", "replace").strip().splitlines()[-6:])
+            raise RuntimeError(f"ffmpeg falló al escribir el vídeo: {tail}")
     return Path(out)
 
 
 def read_frames(path: str | Path):
     """Generador de fotogramas RGB uint8 de un vídeo. Devuelve (meta, generador)."""
-    import imageio_ffmpeg
-    gen = imageio_ffmpeg.read_frames(str(path))
-    meta = gen.__next__()
-    w, h = meta["size"]
+    info = probe(path)
+    w, h = info["width"], info["height"]
+    if not (w and h):
+        raise RuntimeError(f"No se pudo leer el vídeo: {Path(path).name}")
+    meta = {"size": (w, h), "fps": info["fps"] or 24, "duration": info["duration"]}
+    cmd = [ffmpeg(), "-hide_banner", "-loglevel", "error", "-i", str(path), "-an",
+           "-vf", f"scale={w}:{h}", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]
+    size = w * h * 3
 
     def it():
-        for raw in gen:
-            yield np.frombuffer(raw, dtype=np.uint8).reshape(h, w, 3)
+        proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                creationflags=_NO_WINDOW)
+        try:
+            while True:
+                raw = proc.stdout.read(size)
+                if not raw or len(raw) < size:
+                    break
+                yield np.frombuffer(raw, dtype=np.uint8).reshape(h, w, 3)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+            proc.stdout.close()
+            proc.wait()
     return meta, it()
 
 

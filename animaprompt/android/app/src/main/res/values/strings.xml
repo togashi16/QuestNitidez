@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">AnimaPrompt</string>
+    <string name="cargando">Preparando AnimaPrompt…</string>
+    <string name="cargando_detalle">La primera vez tarda un poco más.</string>
+    <string name="error_motor">No se pudo iniciar el motor de AnimaPrompt.</string>
+    <string name="reintentar">Reintentar</string>
+    <string name="canal">Trabajos de AnimaPrompt</string>
+    <string name="canal_desc">Mantiene AnimaPrompt activo mientras genera tus animaciones.</string>
+    <string name="notif_activo">AnimaPrompt está activo</string>
+    <string name="notif_listo">Toca para volver a la app.</string>
+    <string name="notif_trabajando">Generando: %1$d trabajo(s) en marcha</string>
+    <string name="notif_cerrar">Cerrar AnimaPrompt</string>
+    <string name="guardado">Guardado en %1$s</string>
+    <string name="error_guardar">No se pudo guardar: %1$s</string>
+    <string name="compartir">Compartir animación</string>
+    <string name="sin_app">No hay ninguna app para abrir esto.</string>
+</resources>
