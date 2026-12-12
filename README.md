@@ -17,3 +17,6 @@ GitHub lo compila solo: pestaña **Actions** → último "Compilar APK" → desc
 4. Elige una resolución y vuelve a abrir el juego.
 
 Los cambios se borran al reiniciar las gafas. Si un juego va a tirones, usa "Nitidez media" o "Fábrica".
+
+## Otro proyecto en este repositorio
+**AnimaPrompt** (carpeta [`animaprompt/`](animaprompt/README.md)): estudio de animación anime/2D/3D con IA a partir de prompts e imágenes, con edición por zonas de cualquier parte del vídeo. En **Actions** → "AnimaPrompt para Windows" se descarga listo para usar.

@@ -1,0 +1,276 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AnimaPrompt · Estudio de animación con IA</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎬</text></svg>">
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><span class="logo">◆</span> AnimaPrompt</div>
+    <select id="projectSelect" title="Cambiar de proyecto"></select>
+    <button class="btn ghost sm" id="btnNewProject" title="Nuevo proyecto">＋ Nuevo</button>
+    <input id="projectTitle" class="title-input" placeholder="Título del proyecto" spellcheck="false">
+    <div class="spacer"></div>
+    <button class="btn ghost" id="btnStoryboard" title="Crear escenas a partir de una idea">📝 Guion con IA</button>
+    <button class="btn ghost" id="btnCharacters" title="Personajes reutilizables">👤 Personajes</button>
+    <button class="btn ghost" id="btnMusic" title="Música de fondo">🎵 Música</button>
+    <button class="btn ghost" id="btnProject" title="Estilo, formato y contexto del proyecto">🎨 Proyecto</button>
+    <button class="btn ghost" id="btnSettings" title="Proveedores de IA y claves">⚙ Ajustes IA</button>
+    <span id="providerPill" class="pill" title="Proveedor de vídeo activo"></span>
+  </header>
+
+  <main class="workspace">
+    <section class="viewer">
+      <div class="viewer-tabs">
+        <button class="tab active" data-view="scene">Escena</button>
+        <button class="tab" data-view="film">Película</button>
+        <div class="spacer"></div>
+        <div id="showToggle" class="seg hidden">
+          <button data-show="video" class="active">Vídeo</button>
+          <button data-show="keyframe">Imagen clave</button>
+          <button data-show="end_frame">Imagen final</button>
+        </div>
+      </div>
+
+      <div id="sceneView" class="view">
+        <div class="stage" id="stage">
+          <video id="player" playsinline preload="auto"></video>
+          <img id="stillImg" alt="">
+          <canvas id="maskCanvas"></canvas>
+          <div id="stageEmpty" class="stage-empty">
+            <div class="big">🎬</div>
+            <p>Escribe qué pasa en la escena y pulsa <b>⚡ Generar</b>.<br>
+              También puedes subir tu propia imagen o vídeo en la pestaña <b>Imágenes</b>.</p>
+          </div>
+          <div id="stageBusy" class="stage-busy hidden"><div class="spinner"></div><div id="stageBusyText"></div></div>
+        </div>
+        <div class="controls" id="controls">
+          <button class="icon-btn" id="btnPlay" title="Reproducir / pausa (espacio)">▶</button>
+          <span class="time" id="timeLabel">0.0 / 0.0 s</span>
+          <input type="range" id="scrub" min="0" max="1000" value="0" step="1">
+          <label class="chk" title="Repetir en bucle"><input type="checkbox" id="loopChk" checked> bucle</label>
+          <button class="btn sm" id="btnRegion" title="Pintar una zona y cambiarla con IA">🖌 Editar región</button>
+        </div>
+        <div class="region-panel hidden" id="regionPanel">
+          <div class="row">
+            <div class="seg" id="brushMode">
+              <button data-mode="brush" class="active" title="Pintar la zona a cambiar">🖌 Pincel</button>
+              <button data-mode="erase" title="Borrar">🧽 Borrar</button>
+            </div>
+            <label class="inline">Tamaño <input type="range" id="brushSize" min="5" max="200" value="45"></label>
+            <button class="btn sm ghost" id="btnMaskClear">Limpiar</button>
+            <button class="btn sm ghost" id="btnMaskInvert">Invertir</button>
+            <span class="hint">Pinta lo que quieres cambiar. Sin pintar = se cambia toda la imagen.</span>
+          </div>
+          <div class="row">
+            <input id="regionInstruction" class="grow" placeholder="Qué cambiar… ej.: «el pelo de la chica pasa a ser rojo», «añade un dragón en el cielo», «que sea de noche»">
+          </div>
+          <div class="row scopes" id="regionScopes"></div>
+          <div class="row">
+            <span class="hint" id="regionSourceHint"></span>
+            <div class="spacer"></div>
+            <button class="btn" id="btnRegionCancel">Cerrar</button>
+            <button class="btn primary" id="btnRegionApply">✨ Aplicar cambio</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="filmView" class="view hidden">
+        <div class="stage film-stage">
+          <video id="filmPlayer" controls playsinline></video>
+          <div id="filmEmpty" class="stage-empty">
+            <div class="big">🎞</div>
+            <p>Aquí verás la película completa con transiciones, textos y música.<br>Pulsa <b>Render</b> para crearla.</p>
+          </div>
+        </div>
+        <div class="film-bar">
+          <button class="btn" id="btnRenderDraft" title="Rápido, 480p">⚡ Render borrador</button>
+          <button class="btn primary" id="btnRenderFinal">🎬 Render final</button>
+          <div class="spacer"></div>
+          <a class="btn ghost hidden" id="filmDownload" download>⬇ Descargar MP4</a>
+        </div>
+        <div class="renders" id="renderList"></div>
+      </div>
+    </section>
+
+    <aside class="inspector" id="inspector">
+      <div class="insp-empty" id="inspEmpty">Selecciona una escena en la línea de tiempo.</div>
+      <div id="inspBody" class="hidden">
+        <div class="insp-head">
+          <input id="sceneTitle" class="scene-title" placeholder="Título de la escena" spellcheck="false">
+          <span id="sceneStatus" class="status"></span>
+        </div>
+        <div class="insp-tabs">
+          <button class="tab active" data-tab="escena">Escena</button>
+          <button class="tab" data-tab="imagenes">Imágenes</button>
+          <button class="tab" data-tab="edicion">Edición</button>
+          <button class="tab" data-tab="versiones">Versiones <span id="verCount" class="count"></span></button>
+        </div>
+
+        <!-- ESCENA -->
+        <div class="tab-body" data-body="escena">
+          <label class="lbl">¿Qué pasa en la escena?
+            <button class="link" id="btnEnhance" title="Reescribir como prompt detallado (Claude)">✨ Mejorar con IA</button>
+          </label>
+          <textarea id="scenePrompt" rows="5" placeholder="Ej.: Una chica de pelo plateado camina bajo cerezos en flor mientras el viento levanta pétalos; mira al cielo y sonríe."></textarea>
+          <div class="grid2">
+            <label class="lbl">Estilo<select id="sceneStyle"></select></label>
+            <label class="lbl">Cámara<select id="sceneCamera"></select></label>
+          </div>
+          <label class="lbl">Personajes en la escena</label>
+          <div id="sceneChars" class="chips"></div>
+          <div class="grid2">
+            <label class="lbl">Duración <span class="val" id="durVal"></span>
+              <input type="range" id="sceneDuration" min="1" max="15" step="0.5"></label>
+            <label class="lbl">Movimiento <span class="val" id="motionVal"></span>
+              <input type="range" id="sceneMotion" min="0" max="1" step="0.05"></label>
+          </div>
+          <label class="lbl">Cómo se crea</label>
+          <div class="seg full" id="sceneMode">
+            <button data-mode="auto">🖼 Imagen clave → animación</button>
+            <button data-mode="texto">✍ Texto → vídeo directo</button>
+          </div>
+          <div class="checks">
+            <label class="chk"><input type="checkbox" id="contPrev"> Empezar donde termina la escena anterior</label>
+            <label class="chk"><input type="checkbox" id="contNext"> Terminar donde empieza la siguiente</label>
+          </div>
+          <details class="adv">
+            <summary>Avanzado</summary>
+            <label class="lbl">Evitar (prompt negativo)<input id="sceneNegative" placeholder="texto, marcas de agua, manos deformes…"></label>
+            <label class="lbl">Semilla (misma semilla = resultado parecido)
+              <div class="row tight">
+                <input type="number" id="sceneSeed" placeholder="aleatoria" class="grow">
+                <button class="btn sm ghost" id="btnSeedRandom" title="Aleatoria">🎲</button>
+                <button class="btn sm ghost" id="btnSeedFromVersion" title="Fijar la semilla de la versión actual">📌 de la versión</button>
+              </div>
+            </label>
+          </details>
+          <div class="actions">
+            <button class="btn" id="btnKeyframe" title="Crea solo la imagen de inicio para revisarla antes de animar">① Imagen clave</button>
+            <button class="btn" id="btnAnimate" title="Anima la escena desde su imagen clave">② Animar</button>
+            <button class="btn primary" id="btnGenerate" title="Imagen clave (si falta) + animación">⚡ Generar</button>
+          </div>
+        </div>
+
+        <!-- IMÁGENES -->
+        <div class="tab-body hidden" data-body="imagenes">
+          <div class="img-slot">
+            <div class="slot-head"><b>Imagen clave (inicio)</b><span class="hint">la animación arranca desde aquí</span></div>
+            <div class="slot-img" id="kfSlot"></div>
+            <div class="row wrap">
+              <button class="btn sm" id="btnKfGen">✨ Generar</button>
+              <label class="btn sm">⬆ Subir<input type="file" accept="image/*" id="kfUpload" hidden></label>
+              <button class="btn sm" id="btnKfFromFrame" title="Usa el fotograma que se ve en el visor">📸 Fotograma actual</button>
+              <button class="btn sm ghost" id="btnKfEdit" title="Pinta una zona de la imagen y cámbiala">🖌 Editar región</button>
+              <button class="btn sm ghost danger" id="btnKfRemove">Quitar</button>
+            </div>
+            <div class="history" id="kfHistory"></div>
+          </div>
+          <div class="img-slot">
+            <div class="slot-head"><b>Imagen final (opcional)</b><span class="hint">la animación termina aquí (si el modelo lo admite)</span></div>
+            <div class="slot-img" id="efSlot"></div>
+            <div class="row wrap">
+              <label class="btn sm">⬆ Subir<input type="file" accept="image/*" id="efUpload" hidden></label>
+              <button class="btn sm" id="btnEfFromFrame">📸 Fotograma actual</button>
+              <button class="btn sm ghost danger" id="btnEfRemove">Quitar</button>
+            </div>
+          </div>
+          <div class="img-slot">
+            <div class="slot-head"><b>Tu propio vídeo</b><span class="hint">impórtalo como versión para editarlo aquí</span></div>
+            <label class="btn sm">🎞 Importar vídeo<input type="file" accept="video/*,.gif" id="videoUpload" hidden></label>
+          </div>
+        </div>
+
+        <!-- EDICIÓN -->
+        <div class="tab-body hidden" data-body="edicion">
+          <div class="section-title">Recorte</div>
+          <div class="grid2">
+            <label class="lbl">Entrada (s)<input type="number" id="trimIn" step="0.05" min="0"></label>
+            <label class="lbl">Salida (s)<input type="number" id="trimOut" step="0.05" min="0" placeholder="final"></label>
+          </div>
+          <div class="row wrap">
+            <button class="btn sm" id="btnMarkIn">⇤ Entrada aquí</button>
+            <button class="btn sm" id="btnMarkOut">Salida aquí ⇥</button>
+            <button class="btn sm ghost" id="btnTrimReset">Restablecer</button>
+          </div>
+          <div class="grid2">
+            <label class="lbl">Velocidad <span class="val" id="speedVal"></span>
+              <input type="range" id="sceneSpeed" min="0.25" max="4" step="0.05"></label>
+            <label class="lbl">Encaje
+              <select id="sceneFit"><option value="cover">Llenar (recorta)</option><option value="contain">Completo (bandas)</option></select></label>
+          </div>
+          <label class="chk"><input type="checkbox" id="sceneReverse"> Reproducir al revés</label>
+          <label class="lbl">Look de color<select id="sceneGrade"></select></label>
+
+          <div class="section-title">Texto en pantalla</div>
+          <textarea id="textContent" rows="2" placeholder="Subtítulo o diálogo…"></textarea>
+          <div class="grid3">
+            <label class="lbl">Posición<select id="textPos"><option value="bottom">Abajo</option><option value="center">Centro</option><option value="top">Arriba</option></select></label>
+            <label class="lbl">Tamaño<input type="range" id="textSize" min="2" max="14" step="0.5"></label>
+            <label class="lbl">Color<input type="color" id="textColor"></label>
+          </div>
+          <div class="grid2">
+            <label class="lbl">Desde (s)<input type="number" id="textStart" step="0.1" min="0"></label>
+            <label class="lbl">Hasta (s)<input type="number" id="textEnd" step="0.1" min="0" placeholder="final"></label>
+          </div>
+
+          <div class="section-title" id="transTitle">Transición a la siguiente escena</div>
+          <div class="grid2">
+            <label class="lbl">Tipo<select id="transType"></select></label>
+            <label class="lbl">Duración <span class="val" id="transDurVal"></span>
+              <input type="range" id="transDur" min="0" max="2.5" step="0.1"></label>
+          </div>
+
+          <div class="section-title">Herramientas</div>
+          <div class="tools">
+            <button class="btn" id="btnSplit" title="Divide la escena en el punto del visor: luego puedes regenerar cada parte">✂ Dividir aquí</button>
+            <button class="btn" id="btnExtend" title="Crea una escena que continúa desde el último fotograma">➕ Extender</button>
+            <button class="btn" id="btnAiTransition" title="Genera con IA un plano que une esta escena con la siguiente">🔀 Transición IA</button>
+            <button class="btn" id="btnPreview" title="Ver con look, texto, velocidad y recorte aplicados">👁 Vista previa</button>
+            <button class="btn" id="btnDuplicate">⧉ Duplicar</button>
+            <button class="btn danger" id="btnDelete">🗑 Eliminar</button>
+          </div>
+        </div>
+
+        <!-- VERSIONES -->
+        <div class="tab-body hidden" data-body="versiones">
+          <p class="hint">Cada generación o edición crea una versión. Puedes volver a cualquiera.</p>
+          <div id="versionList" class="versions"></div>
+        </div>
+      </div>
+    </aside>
+  </main>
+
+  <footer class="timeline">
+    <div class="tl-bar">
+      <button class="btn sm" id="btnAddScene">＋ Escena</button>
+      <button class="btn sm" id="btnGenAll" title="Genera todas las escenas que aún no tienen vídeo, en orden">⚡ Generar pendientes</button>
+      <span class="hint" id="tlInfo"></span>
+      <div class="spacer"></div>
+      <div class="jobs collapsed empty" id="jobsDock">
+        <button class="btn sm" id="jobsHead" title="Ver trabajos"><span id="jobsIcon">⏳</span> Trabajos <span id="jobsCount" class="count"></span></button>
+        <div class="jobs-pop"><div class="jobs-list" id="jobsList"></div></div>
+      </div>
+      <button class="btn sm ghost" id="btnZoomOut" title="Alejar">−</button>
+      <button class="btn sm ghost" id="btnZoomIn" title="Acercar">＋</button>
+      <button class="btn sm primary" id="btnRenderTl">🎬 Render</button>
+    </div>
+    <div class="track" id="track"></div>
+  </footer>
+
+
+  <div class="toasts" id="toasts"></div>
+  <div class="modal-back hidden" id="modalBack">
+    <div class="modal" id="modal">
+      <div class="modal-head"><h3 id="modalTitle"></h3><button class="icon-btn" id="modalClose">✕</button></div>
+      <div class="modal-body" id="modalBody"></div>
+      <div class="modal-foot" id="modalFoot"></div>
+    </div>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

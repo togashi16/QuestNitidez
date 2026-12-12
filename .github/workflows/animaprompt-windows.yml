@@ -1,0 +1,59 @@
+name: AnimaPrompt para Windows
+
+on:
+  push:
+    paths:
+      - "animaprompt/**"
+      - ".github/workflows/animaprompt-windows.yml"
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: animaprompt
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: animaprompt/requirements.txt
+
+      - name: Instalar dependencias
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller pytest
+
+      - name: Pruebas (modo demo)
+        run: python -m pytest -q
+
+      - name: Crear AnimaPrompt.exe
+        run: pyinstaller --noconfirm AnimaPrompt.spec
+
+      - name: Preparar carpeta
+        shell: pwsh
+        run: |
+          Copy-Item -Recurse workflows dist/AnimaPrompt/workflows
+          Copy-Item README.md dist/AnimaPrompt/LEEME.md
+
+      - name: Comprobar que el .exe arranca
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath dist/AnimaPrompt/AnimaPrompt.exe -ArgumentList "--no-browser","--port","7899" -PassThru
+          $ok = $false
+          for ($i = 0; $i -lt 60 -and -not $ok; $i++) {
+            Start-Sleep -Seconds 2
+            try { $r = Invoke-WebRequest -UseBasicParsing http://127.0.0.1:7899/api/meta; $ok = $r.StatusCode -eq 200 } catch {}
+          }
+          Stop-Process -Id $p.Id -Force
+          Remove-Item -Recurse -Force dist/AnimaPrompt/datos -ErrorAction SilentlyContinue
+          if (-not $ok) { Write-Output "::error::AnimaPrompt.exe no respondió"; exit 1 }
+
+      - name: Subir AnimaPrompt
+        uses: actions/upload-artifact@v4
+        with:
+          name: AnimaPrompt-windows
+          path: animaprompt/dist/AnimaPrompt
