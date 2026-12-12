@@ -10,3 +10,6 @@ ffmpeg/src/
 # firma: nunca subir claves
 *.jks
 *.keystore
+# restos de pip al instalar el sustituto de jiter
+shims/jiter/*.egg-info/
+shims/jiter/build/
