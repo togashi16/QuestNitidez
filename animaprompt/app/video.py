@@ -329,6 +329,12 @@ def write_frames(frames, out: str | Path, width: int, height: int, fps: int) -> 
             proc.kill()
             proc.wait()
             raise
+        finally:
+            if not proc.stdin.closed:
+                try:
+                    proc.stdin.close()
+                except OSError:
+                    pass
         if code != 0:
             log.seek(0)
             tail = "\n".join(log.read().decode("utf-8", "replace").strip().splitlines()[-6:])

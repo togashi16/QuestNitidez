@@ -74,7 +74,7 @@ for ABI in $ABIS; do
     --disable-decoders --enable-decoder="$(strip_nl "$DECODERS")" \
     --disable-demuxers --enable-demuxer="$(strip_nl "$DEMUXERS")" \
     --disable-muxers --enable-muxer="$(strip_nl "$MUXERS")" \
-    --disable-protocols --enable-protocol=file,pipe \
+    --disable-protocols --enable-protocol=file,pipe,fd \
     --extra-cflags="-O2 -I$PREFIX/include" --extra-ldflags="-L$PREFIX/lib" $FASM
   make -j"$JOBS"
   mkdir -p "$OUT/jniLibs/$ABI"
