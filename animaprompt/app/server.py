@@ -4,10 +4,11 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi import Body, FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
+from . import lan
 from . import settings as cfg
 from . import storyboard as sb
 from .jobs import JobManager
@@ -26,6 +27,35 @@ store = Store()
 jobs = JobManager(workers=int(cfg.load().get("general", {}).get("parallel_jobs", 2)))
 studio = Studio(store, jobs)
 studio.recover_interrupted()
+
+
+@app.middleware("http")
+async def lan_guard(request: Request, call_next):
+    """Desde la PC se entra sin más; desde el celular hace falta el código del QR."""
+    if lan.is_local(request.client.host if request.client else None):
+        return await call_next(request)
+    if not lan.enabled():
+        return PlainTextResponse("El acceso desde el celular está desactivado en la PC.", status_code=403)
+    given = request.query_params.get("k")
+    if given and lan.check(given):
+        if request.method == "GET" and request.url.path == "/":
+            resp = RedirectResponse("/", status_code=303)
+        else:
+            resp = await call_next(request)
+        resp.set_cookie(lan.COOKIE, given, max_age=365 * 24 * 3600, httponly=True, samesite="lax")
+        return resp
+    if lan.check(request.cookies.get(lan.COOKIE)):
+        if request.url.path.startswith("/api/lan"):
+            return JSONResponse({"detail": "Esto solo se puede cambiar desde la PC."}, status_code=403)
+        return await call_next(request)
+    if request.url.path.startswith(("/api/", "/media/")):
+        return JSONResponse({"detail": "Falta el código de acceso. Escanea el QR de la PC."}, status_code=401)
+    return HTMLResponse(lan.DENIED_HTML, status_code=401)
+
+
+def _local_only(request: Request):
+    if not lan.is_local(request.client.host if request.client else None):
+        raise HTTPException(403, "Esto solo se puede cambiar desde la PC.")
 
 
 @app.exception_handler(StudioError)
@@ -78,9 +108,10 @@ def media(pid: str, path: str):
 
 # ------------------------------------------------------------------ meta y ajustes
 @app.get("/api/meta")
-def meta():
+def meta(request: Request):
     s = cfg.load()
     return {
+        "local": lan.is_local(request.client.host if request.client else None),
         "styles": {k: {"name": v["name"], "grade": v["grade"]} for k, v in STYLES.items()},
         "cameras": {k: v[0] for k, v in CAMERAS.items()},
         "grades": {k: v[0] for k, v in GRADES.items()},
@@ -92,6 +123,30 @@ def meta():
         "active_providers": s.get("providers", {}),
         "claude": sb.has_claude(s),
     }
+
+
+@app.get("/api/lan")
+def lan_status(request: Request):
+    _local_only(request)
+    return lan.server.status()
+
+
+@app.post("/api/lan")
+def lan_action(request: Request, body: dict = Body(...)):
+    """action: enable | disable | regenerate"""
+    _local_only(request)
+    action = body.get("action")
+    if action == "enable":
+        lan.set_enabled(True)
+        lan.server.start(app)
+    elif action == "disable":
+        lan.set_enabled(False)
+        lan.server.stop()
+    elif action == "regenerate":
+        lan.new_token()
+    else:
+        raise HTTPException(400, "Acción no válida")
+    return lan.server.status()
 
 
 @app.get("/api/settings")

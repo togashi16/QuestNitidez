@@ -2,12 +2,33 @@
 <html lang="es">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <script>
+    /* Versión PC o celular antes de pintar nada (se puede forzar con ?vista=pc|movil|auto) */
+    (function () {
+      try {
+        var q = new URLSearchParams(location.search).get("vista");
+        if (q) localStorage.setItem("ap_vista", q === "celular" ? "movil" : q);
+        var p = localStorage.getItem("ap_vista") || "auto";
+        var phone = Math.min(screen.width, screen.height) < 600;
+        if (p === "pc" && phone) document.querySelector('meta[name="viewport"]').content = "width=1280";
+        if (p === "movil" || (p === "auto" && matchMedia("(max-width: 820px), (max-height: 500px) and (pointer: coarse)").matches))
+          document.documentElement.classList.add("mobile");
+      } catch (e) { /* sin localStorage */ }
+    })();
+  </script>
   <title>AnimaPrompt · Estudio de animación con IA</title>
-  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎬</text></svg>">
+  <meta name="theme-color" content="#151522">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="AnimaPrompt">
+  <link rel="manifest" href="/static/manifest.json">
+  <link rel="icon" type="image/png" href="/static/icon-192.png">
+  <link rel="apple-touch-icon" href="/static/icon-192.png">
   <link rel="stylesheet" href="/static/styles.css">
 </head>
-<body>
+<body data-mtab="ver">
   <header class="topbar">
     <div class="brand"><span class="logo">◆</span> AnimaPrompt</div>
     <select id="projectSelect" title="Cambiar de proyecto"></select>
@@ -19,7 +40,9 @@
     <button class="btn ghost" id="btnMusic" title="Música de fondo">🎵 Música</button>
     <button class="btn ghost" id="btnProject" title="Estilo, formato y contexto del proyecto">🎨 Proyecto</button>
     <button class="btn ghost" id="btnSettings" title="Proveedores de IA y claves">⚙ Ajustes IA</button>
+    <button class="btn ghost hidden" id="btnPhone" title="Abrir AnimaPrompt en tu celular">📱 Celular</button>
     <span id="providerPill" class="pill" title="Proveedor de vídeo activo"></span>
+    <button class="icon-btn m-only" id="btnMenu" title="Menú" aria-label="Menú">☰</button>
   </header>
 
   <main class="workspace">
@@ -44,6 +67,7 @@
             <div class="big">🎬</div>
             <p>Escribe qué pasa en la escena y pulsa <b>⚡ Generar</b>.<br>
               También puedes subir tu propia imagen o vídeo en la pestaña <b>Imágenes</b>.</p>
+            <button class="btn primary m-only" data-go="editar">✏️ Describir la escena</button>
           </div>
           <div id="stageBusy" class="stage-busy hidden"><div class="spinner"></div><div id="stageBusyText"></div></div>
         </div>
@@ -54,6 +78,11 @@
           <label class="chk" title="Repetir en bucle"><input type="checkbox" id="loopChk" checked> bucle</label>
           <button class="btn sm" id="btnRegion" title="Pintar una zona y cambiarla con IA">🖌 Editar región</button>
         </div>
+        <div class="mquick m-only" id="mQuick">
+          <button class="btn" data-go="editar">✏️ Editar escena</button>
+          <button class="btn primary" data-click="btnGenerate">⚡ Generar</button>
+        </div>
+        <div class="msum m-only" id="mSummary" data-go="editar" title="Toca para editar la escena"></div>
         <div class="region-panel hidden" id="regionPanel">
           <div class="row">
             <div class="seg" id="brushMode">
@@ -100,8 +129,11 @@
       <div class="insp-empty" id="inspEmpty">Selecciona una escena en la línea de tiempo.</div>
       <div id="inspBody" class="hidden">
         <div class="insp-head">
+          <button class="icon-btn m-only" id="btnPrevScene" title="Escena anterior">‹</button>
+          <span class="scene-num m-only" id="sceneNum"></span>
           <input id="sceneTitle" class="scene-title" placeholder="Título de la escena" spellcheck="false">
           <span id="sceneStatus" class="status"></span>
+          <button class="icon-btn m-only" id="btnNextScene" title="Escena siguiente">›</button>
         </div>
         <div class="insp-tabs">
           <button class="tab active" data-tab="escena">Escena</button>
@@ -230,6 +262,8 @@
             <button class="btn" id="btnExtend" title="Crea una escena que continúa desde el último fotograma">➕ Extender</button>
             <button class="btn" id="btnAiTransition" title="Genera con IA un plano que une esta escena con la siguiente">🔀 Transición IA</button>
             <button class="btn" id="btnPreview" title="Ver con look, texto, velocidad y recorte aplicados">👁 Vista previa</button>
+            <button class="btn" id="btnMoveLeft" title="Mover la escena una posición antes">⬅ Mover antes</button>
+            <button class="btn" id="btnMoveRight" title="Mover la escena una posición después">Mover después ➡</button>
             <button class="btn" id="btnDuplicate">⧉ Duplicar</button>
             <button class="btn danger" id="btnDelete">🗑 Eliminar</button>
           </div>
@@ -242,6 +276,11 @@
         </div>
       </div>
     </aside>
+
+    <section class="mjobs m-only" id="mJobs">
+      <div class="mjobs-head"><b>Trabajos</b><span class="hint">Generaciones, ediciones y renders en curso o recientes.</span></div>
+      <div class="jobs-list" id="mJobsList"></div>
+    </section>
   </main>
 
   <footer class="timeline">
@@ -250,16 +289,45 @@
       <button class="btn sm" id="btnGenAll" title="Genera todas las escenas que aún no tienen vídeo, en orden">⚡ Generar pendientes</button>
       <span class="hint" id="tlInfo"></span>
       <div class="spacer"></div>
-      <div class="jobs collapsed empty" id="jobsDock">
+      <div class="jobs collapsed empty pc-only" id="jobsDock">
         <button class="btn sm" id="jobsHead" title="Ver trabajos"><span id="jobsIcon">⏳</span> Trabajos <span id="jobsCount" class="count"></span></button>
         <div class="jobs-pop"><div class="jobs-list" id="jobsList"></div></div>
       </div>
-      <button class="btn sm ghost" id="btnZoomOut" title="Alejar">−</button>
-      <button class="btn sm ghost" id="btnZoomIn" title="Acercar">＋</button>
-      <button class="btn sm primary" id="btnRenderTl">🎬 Render</button>
+      <button class="btn sm ghost pc-only" id="btnZoomOut" title="Alejar">−</button>
+      <button class="btn sm ghost pc-only" id="btnZoomIn" title="Acercar">＋</button>
+      <button class="btn sm primary pc-only" id="btnRenderTl">🎬 Render</button>
     </div>
     <div class="track" id="track"></div>
   </footer>
+
+  <nav class="mnav" id="mNav">
+    <button data-mtab="ver" class="active"><span class="i">🎬</span>Escenas</button>
+    <button data-mtab="editar"><span class="i">✏️</span>Editar</button>
+    <button data-mtab="pelicula"><span class="i">🎞</span>Película</button>
+    <button data-mtab="trabajos"><span class="i">⏳</span>Trabajos<span id="mJobsCount" class="count"></span></button>
+    <button class="mnav-menu" id="mNavMenu"><span class="i">☰</span>Menú</button>
+  </nav>
+
+  <div class="sheet-back hidden" id="mMenuBack">
+    <div class="sheet" id="mMenu">
+      <div class="sheet-handle"></div>
+      <select id="mProjectSelect" title="Cambiar de proyecto"></select>
+      <input id="mProjectTitle" class="title-input" placeholder="Título del proyecto" spellcheck="false">
+      <button class="item" data-click="btnNewProject"><span>＋</span>Nuevo proyecto</button>
+      <button class="item" data-click="btnStoryboard"><span>📝</span>Guion con IA</button>
+      <button class="item" data-click="btnCharacters"><span>👤</span>Personajes</button>
+      <button class="item" data-click="btnMusic"><span>🎵</span>Música</button>
+      <button class="item" data-click="btnProject"><span>🎨</span>Proyecto (estilo y formato)</button>
+      <button class="item" data-click="btnSettings"><span>⚙</span>Ajustes IA</button>
+      <button class="item hidden" data-click="btnPhone" id="mPhoneItem"><span>📱</span>Abrir en el celular</button>
+      <div class="sheet-row"><span class="hint">Vista</span>
+        <div class="seg vista-seg">
+          <button data-vista="auto">Automática</button><button data-vista="movil">📱 Celular</button><button data-vista="pc">🖥 PC</button>
+        </div>
+      </div>
+      <div class="sheet-row"><span id="mProviderPill" class="pill"></span></div>
+    </div>
+  </div>
 
 
   <div class="toasts" id="toasts"></div>

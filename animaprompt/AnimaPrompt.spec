@@ -6,7 +6,7 @@ datas, binaries, hiddenimports = [("web", "web")], [], []
 for pkg in ("imageio_ffmpeg", "anthropic"):
     d, b, h = collect_all(pkg)
     datas += d; binaries += b; hiddenimports += h
-hiddenimports += collect_submodules("uvicorn") + ["multipart", "python_multipart"]
+hiddenimports += collect_submodules("uvicorn") + ["multipart", "python_multipart", "segno"]
 
 a = Analysis(["run.py"], pathex=["."], binaries=binaries, datas=datas, hiddenimports=hiddenimports,
              excludes=["tkinter", "matplotlib", "pytest"])

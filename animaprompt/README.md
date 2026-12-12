@@ -21,7 +21,33 @@ Se usa desde el navegador, pero todo corre en tu PC: tus proyectos se guardan en
 - Linux: `./iniciar.sh` · macOS: `iniciar-mac.command`
 
 La primera vez crea un entorno `.venv` e instala lo necesario (incluye ffmpeg).
-Opciones: `python run.py --port 8000 --no-browser`.
+Opciones: `python run.py --port 8000 --no-browser` · `--celular` (activa el acceso desde el celular).
+
+### Versión PC y versión celular
+La interfaz tiene dos versiones y elige sola según la pantalla:
+
+| | PC | Celular |
+|---|---|---|
+| Distribución | Visor, panel de escena y línea de tiempo a la vez | Una pantalla a la vez con barra inferior: **Escenas · Editar · Película · Trabajos** |
+| Menú | Botones arriba | ☰ (proyectos, guion, personajes, música, ajustes) |
+| Editar región | Con el ratón | Pintando con el dedo |
+| Celular girado | — | Menú lateral y vídeo grande |
+
+Puedes forzar una u otra en **☰ → Vista** (o en la PC: **📱 Celular → Vista en esta pantalla**),
+o con `?vista=pc`, `?vista=movil` o `?vista=auto` al final de la dirección.
+
+### Usar desde el celular
+El programa sigue corriendo en la PC (proyectos, IA y render); el celular es la pantalla.
+1. El celular y la PC deben estar en la **misma red Wi‑Fi**.
+2. En la PC pulsa **📱 Celular → Activar acceso desde el celular**.
+3. Escanea el código QR con la cámara del celular. Opcional: en el navegador del celular,
+   **«Añadir a pantalla de inicio»** para tenerlo como una app con su icono.
+4. Si Windows pregunta por el firewall, marca **«Redes privadas»** y pulsa **Permitir**.
+
+Solo entra quien tenga el código secreto del QR (se guarda en el celular para no volver a escanearlo).
+Desde el celular no se puede activar, desactivar ni cambiar ese código: solo desde la PC
+(**Cambiar código** desconecta a todos los celulares). El acceso queda activado al reiniciar
+hasta que pulses **Desactivar**. La dirección para el celular usa el puerto siguiente (7861).
 
 ---
 
@@ -93,7 +119,7 @@ Modelo por defecto: `claude-opus-5-5`. Sin Claude, el guion divide tu idea en es
 5. **Otras herramientas de escena**: dividir en el cursor, extender (continúa desde el último
    fotograma), transición generada por IA entre dos escenas, recorte (entrada/salida),
    velocidad, invertir, ajuste de encuadre, gradación de color, texto/subtítulos y transición
-   de unión (corte, fundido, barridos…). Arrastra las tarjetas para reordenar.
+   de unión (corte, fundido, barridos…). Arrastra las tarjetas para reordenar (en el celular: «⬅ Mover antes / Mover después ➡» en Edición).
 6. **Versiones**: cada generación o edición crea una versión; puedes volver a cualquiera.
 7. **Música** y **Película → Render**: *Borrador* (480p, rápido) o *Final*. Descarga el MP4.
 
@@ -123,5 +149,5 @@ python -m pytest -q          # pruebas con el proveedor demo (sin red)
 pyinstaller AnimaPrompt.spec # crea dist/AnimaPrompt/AnimaPrompt.exe
 ```
 
-Estructura: `app/` (servidor FastAPI, proyectos, trabajos en segundo plano, ffmpeg, proveedores),
+Estructura: `app/` (servidor FastAPI, proyectos, trabajos en segundo plano, ffmpeg, proveedores, acceso desde el celular en `lan.py`),
 `web/` (interfaz), `workflows/` (ComfyUI), `datos/` (tus proyectos y ajustes, se crea solo).

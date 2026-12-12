@@ -12,6 +12,7 @@ const S = {
   meta: null, settings: null, projects: [], p: null, sel: null, jobs: [], jobStatus: {},
   view: "scene", show: "video", zoom: 28, region: false, brush: "brush", scope: null,
   renderSel: null, viewerKey: "", filmKey: "", dragSid: null, pending: {}, pendingSid: null, saveTimer: null,
+  mobile: false, mtab: "ver",
 };
 
 // ------------------------------------------------------------------ utilidades
@@ -68,11 +69,75 @@ const jobFor = sid => S.jobs.find(j => j.scene_id === sid && ACTIVE.includes(j.s
 const sceneUrl = (sid, tail = "") => `/api/projects/${S.p.id}/scenes/${sid}${tail}`;
 
 // ------------------------------------------------------------------ arranque
+// ------------------------------------------------------------------ versión PC / celular
+const PHONE_MQ = matchMedia("(max-width: 820px), (max-height: 500px) and (pointer: coarse)");
+const vistaPref = () => localStorage.getItem("ap_vista") || "auto";
+
+function applyLayout() {
+  const pref = vistaPref();
+  const mobile = pref === "movil" || (pref === "auto" && PHONE_MQ.matches);
+  const phone = Math.min(screen.width, screen.height) < 600;
+  const vp = $('meta[name="viewport"]');
+  const want = pref === "pc" && phone ? "width=1280" : "width=device-width, initial-scale=1, viewport-fit=cover";
+  if (vp.content !== want) vp.content = want;
+  const changed = mobile !== S.mobile;
+  S.mobile = mobile;
+  document.documentElement.classList.toggle("mobile", mobile);
+  $$(".vista-seg button").forEach(b => b.classList.toggle("active", b.dataset.vista === pref));
+  if (changed && S.p) {
+    if (mobile) setMTab(S.view === "film" ? "pelicula" : "ver");
+    renderTimeline();
+    requestAnimationFrame(() => S.region && layoutMask());
+  }
+}
+
+function setVista(pref) {
+  localStorage.setItem("ap_vista", pref);
+  applyLayout();
+  toast(pref === "movil" ? "Vista de celular" : pref === "pc" ? "Vista de PC" : "Vista automática según la pantalla");
+}
+
+function setMTab(t) {
+  S.mtab = t;
+  document.body.dataset.mtab = t;
+  $$(".mnav button").forEach(b => b.classList.toggle("active", b.dataset.mtab === t));
+  if (t === "pelicula" && S.view !== "film") setView("film");
+  if (t === "ver" && S.view !== "scene") setView("scene");
+  if (t === "ver") requestAnimationFrame(() => S.region && layoutMask());
+}
+
+function bindMobile() {
+  PHONE_MQ.addEventListener("change", applyLayout);
+  $$(".mnav button[data-mtab]").forEach(b => b.onclick = () => setMTab(b.dataset.mtab));
+  const menu = $("#mMenuBack");
+  $("#mProjectSelect").onchange = e => { menu.classList.add("hidden"); openProject(e.target.value); };
+  $("#btnMenu").onclick = $("#mNavMenu").onclick = () => { $("#mProjectTitle").value = S.p?.title || ""; menu.classList.remove("hidden"); };
+  menu.addEventListener("pointerdown", e => { if (e.target === menu) menu.classList.add("hidden"); });
+  $$(".vista-seg button").forEach(b => b.onclick = () => { menu.classList.add("hidden"); setVista(b.dataset.vista); });
+  let titleTimer;
+  $("#mProjectTitle").addEventListener("input", e => {
+    $("#projectTitle").value = e.target.value;
+    clearTimeout(titleTimer);
+    titleTimer = setTimeout(() => saveProjectTitle(e.target.value), 600);
+  });
+  // botones genéricos: data-click="id" pulsa ese botón; data-go="pestaña" cambia de pantalla
+  document.addEventListener("click", e => {
+    const c = e.target.closest("[data-click]");
+    if (c) { menu.classList.add("hidden"); $("#" + c.dataset.click)?.click(); return; }
+    const g = e.target.closest("[data-go]");
+    if (g) { setMTab(g.dataset.go); if (g.dataset.go === "editar") openTab("escena"); }
+  });
+}
+
 async function init() {
+  applyLayout();
+  if (S.mobile) setMTab("ver");
   S.meta = await api("GET", "/api/meta");
   S.settings = await api("GET", "/api/settings");
   fillStaticSelects();
   bindUI();
+  $("#btnPhone").classList.toggle("hidden", !S.meta.local);
+  $("#mPhoneItem").classList.toggle("hidden", !S.meta.local);
   await loadProjects();
   const last = localStorage.getItem("ap_project");
   let pid = S.projects.find(p => p.id === last)?.id || S.projects[0]?.id;
@@ -97,12 +162,15 @@ function renderProviderPill() {
   const pill = $("#providerPill");
   pill.textContent = "Vídeo: " + (S.meta.providers[prov]?.label || prov);
   pill.className = "pill " + (prov === "demo" ? "demo" : "live");
+  const mp = $("#mProviderPill");
+  mp.textContent = pill.textContent; mp.className = pill.className;
 }
 
 async function loadProjects() {
   S.projects = await api("GET", "/api/projects");
-  $("#projectSelect").innerHTML = S.projects.map(p => `<option value="${p.id}">${esc(p.title)} (${p.scenes})</option>`).join("");
-  if (S.p) $("#projectSelect").value = S.p.id;
+  $("#projectSelect").innerHTML = $("#mProjectSelect").innerHTML =
+    S.projects.map(p => `<option value="${p.id}">${esc(p.title)} (${p.scenes})</option>`).join("");
+  if (S.p) $("#projectSelect").value = $("#mProjectSelect").value = S.p.id;
 }
 
 async function openProject(pid) {
@@ -111,7 +179,7 @@ async function openProject(pid) {
   localStorage.setItem("ap_project", pid);
   S.sel = S.p.scenes[0]?.id || null;
   S.renderSel = null; S.viewerKey = ""; S.filmKey = ""; S.jobStatus = {};
-  $("#projectSelect").value = pid;
+  $("#projectSelect").value = $("#mProjectSelect").value = pid;
   closeRegion();
   renderAll(true);
 }
@@ -130,7 +198,8 @@ async function reloadProject() {
 }
 
 function renderAll(force) {
-  $("#projectTitle").value = S.p.title;
+  if (document.activeElement !== $("#projectTitle")) $("#projectTitle").value = S.p.title;
+  document.documentElement.style.setProperty("--ar", (S.p.aspect || "16:9").replace(":", " / "));
   renderTimeline();
   syncInspector(force);
   renderViewer(force);
@@ -187,7 +256,7 @@ function renderTimeline() {
     const thumb = v?.thumb || s.keyframe;
     const d = playDur(s);
     total += d;
-    const w = Math.max(124, d * S.zoom);
+    const w = S.mobile ? Math.max(104, Math.min(190, d * 20)) : Math.max(124, d * S.zoom);
     const job = jobFor(s.id);
     let badge = "";
     if (job) badge = `<span class="badge run">${job.status === "en_cola" ? "en cola" : Math.round(job.progress * 100) + "%"}</span>`;
@@ -228,6 +297,7 @@ function bindTimeline() {
     const join = e.target.closest(".join");
     if (join) {
       selectScene(join.dataset.join);
+      if (S.mobile) setMTab("editar");
       openTab("edicion");
       const t = $("#transTitle");
       t.scrollIntoView({ behavior: "smooth", block: "center" });
@@ -287,6 +357,7 @@ async function addScene(after = null) {
   S.p = r.project || S.p;
   await reloadProject();
   await selectScene(r.id);
+  if (S.mobile) setMTab("editar");
   openTab("escena");
   $("#scenePrompt").focus();
 }
@@ -413,6 +484,10 @@ function setView(view) {
   $("#filmView").classList.toggle("hidden", view !== "film");
   $("#showToggle").classList.toggle("hidden", view !== "scene");
   if (view === "film") { player().pause(); renderFilm(); } else { $("#filmPlayer").pause(); renderViewer(false); }
+  if (S.mobile) {
+    const want = view === "film" ? "pelicula" : S.mtab === "pelicula" ? "ver" : S.mtab;
+    if (want !== S.mtab) setMTab(want);
+  }
 }
 
 // ------------------------------------------------------------------ edición por región (máscara)
@@ -423,17 +498,20 @@ function openRegion() {
   if (!s || !(activeVer(s) || s.keyframe)) return;
   if (S.show === "end_frame") { S.show = s.keyframe ? "keyframe" : "video"; renderViewer(true); }
   S.region = true;
+  document.body.classList.add("region");
+  if (S.mobile && S.mtab !== "ver") setMTab("ver");
   player().pause();
   $("#regionPanel").classList.remove("hidden");
   maskEl().classList.add("on");
   $("#btnRegion").classList.add("primary");
   renderScopes();
   requestAnimationFrame(layoutMask);
-  $("#regionInstruction").focus();
+  if (!S.mobile) $("#regionInstruction").focus();
 }
 
 function closeRegion() {
   S.region = false;
+  document.body.classList.remove("region");
   $("#regionPanel").classList.add("hidden");
   maskEl().classList.remove("on");
   $("#btnRegion").classList.remove("primary");
@@ -560,7 +638,20 @@ function setVal(sel, val) {
   else el.value = val ?? "";
 }
 
+function renderSummary() {
+  const s = scene(), el = $("#mSummary");
+  if (!s) { el.innerHTML = `<p class="hint">Añade una escena con «＋ Escena».</p>`; return; }
+  const i = S.p.scenes.findIndex(x => x.id === s.id);
+  const style = S.meta.styles[s.style || S.p.style]?.name || "";
+  const chars = (S.p.characters || []).filter(c => s.characters?.includes(c.id)).map(c => "👤 " + c.name);
+  const tags = [`${fmt(playDur(s))} s`, S.meta.cameras[s.camera], style, ...chars, s.text?.content ? "💬 texto" : ""].filter(Boolean);
+  el.innerHTML = `<div class="row"><b>${i + 1}. ${esc(s.title || "Escena")}</b><span class="spacer"></span><span class="hint">✏️ Editar</span></div>
+    <p>${s.prompt ? esc(s.prompt) : `<span class="hint">Sin descripción todavía. Toca aquí para escribir qué pasa en la escena.</span>`}</p>
+    <div class="tags">${tags.map(t => `<span>${esc(t)}</span>`).join("")}</div>`;
+}
+
 function syncInspector(force) {
+  renderSummary();
   const s = scene();
   $("#inspEmpty").classList.toggle("hidden", !!s);
   $("#inspBody").classList.toggle("hidden", !s);
@@ -584,6 +675,10 @@ function syncInspector(force) {
   setVal("#contNext", s.continuity_next);
   setVal("#sceneNegative", s.negative_prompt);
   setVal("#sceneSeed", s.seed ?? "");
+  const idx = S.p.scenes.findIndex(x => x.id === s.id);
+  $("#sceneNum").textContent = `${idx + 1}/${S.p.scenes.length}`;
+  $("#btnPrevScene").disabled = $("#btnMoveLeft").disabled = idx <= 0;
+  $("#btnNextScene").disabled = $("#btnMoveRight").disabled = idx >= S.p.scenes.length - 1;
   const st = $("#sceneStatus");
   const job = jobFor(s.id);
   const label = job ? (job.status === "en_cola" ? "en cola" : "generando") :
@@ -676,7 +771,7 @@ function bindInspector() {
     await flushScene();
     const s = scene();
     const job = await guard(() => api("POST", sceneUrl(s.id, tail)));
-    if (job) { toast(msg); trackJob(job); }
+    if (job) { toast(msg); trackJob(job); if (S.mobile) setMTab("ver"); }
   };
   on("#btnKeyframe", "click", run("/keyframe", "Creando imagen clave…"));
   on("#btnKfGen", "click", run("/keyframe", "Creando imagen clave…"));
@@ -778,6 +873,23 @@ function bindInspector() {
     const job = await guard(() => api("POST", sceneUrl(S.sel, "/preview")));
     if (job) { toast("Preparando vista previa con efectos…"); trackJob(job); }
   });
+  const stepScene = dir => {
+    const i = S.p.scenes.findIndex(x => x.id === S.sel), t = S.p.scenes[i + dir];
+    if (t) selectScene(t.id);
+  };
+  on("#btnPrevScene", "click", () => stepScene(-1));
+  on("#btnNextScene", "click", () => stepScene(1));
+  const moveScene = async dir => {
+    await flushScene();
+    const ids = S.p.scenes.map(x => x.id), i = ids.indexOf(S.sel), j = i + dir;
+    if (i < 0 || j < 0 || j >= ids.length) return;
+    [ids[i], ids[j]] = [ids[j], ids[i]];
+    await guard(() => api("POST", `/api/projects/${S.p.id}/scenes/reorder`, { order: ids }));
+    await reloadProject();
+    syncInspector(true);
+  };
+  on("#btnMoveLeft", "click", () => moveScene(-1));
+  on("#btnMoveRight", "click", () => moveScene(1));
   on("#btnDuplicate", "click", async () => {
     await flushScene();
     const r = await guard(() => api("POST", sceneUrl(S.sel, "/duplicate")));
@@ -912,7 +1024,8 @@ function renderJobs() {
   dock.classList.toggle("busy", nActive > 0);
   $("#jobsCount").textContent = nActive ? `${nActive}` : "";
   const sceneName = id => { const i = S.p.scenes.findIndex(s => s.id === id); return i >= 0 ? ` · ${S.p.scenes[i].title || "Escena " + (i + 1)}` : ""; };
-  $("#jobsList").innerHTML = recent.map(j => `<div class="job ${j.status}">
+  $("#mJobsCount").textContent = nActive ? `${nActive}` : "";
+  $("#jobsList").innerHTML = $("#mJobsList").innerHTML = recent.map(j => `<div class="job ${j.status}">
     <div class="top"><b>${esc(j.label)}${esc(sceneName(j.scene_id))}</b>
       ${ACTIVE.includes(j.status) ? `<button class="btn sm ghost" data-cancel="${j.id}">Cancelar</button>` : `<span class="hint">${{ listo: "✔", error: "✖", cancelado: "—" }[j.status] || ""}</span>`}</div>
     <div class="msg" title="${esc(j.message)}">${esc(j.message)}</div>
@@ -924,11 +1037,13 @@ function renderJobs() {
 
 function bindJobs() {
   $("#jobsHead").onclick = e => { e.stopPropagation(); $("#jobsDock").classList.toggle("collapsed"); };
-  document.addEventListener("mousedown", e => { if (!e.target.closest("#jobsDock")) $("#jobsDock").classList.add("collapsed"); });
-  $("#jobsList").addEventListener("click", async e => {
+  document.addEventListener("pointerdown", e => { if (!e.target.closest("#jobsDock")) $("#jobsDock").classList.add("collapsed"); });
+  const cancel = async e => {
     const id = e.target.dataset.cancel;
     if (id) { await guard(() => api("POST", `/api/jobs/${id}/cancel`)); pollSoon(); }
-  });
+  };
+  $("#jobsList").addEventListener("click", cancel);
+  $("#mJobsList").addEventListener("click", cancel);
 }
 
 // ------------------------------------------------------------------ modales
@@ -1195,6 +1310,66 @@ async function saveSettings() {
   }
 }
 
+async function saveProjectTitle(title) {
+  if (!S.p) return;
+  const r = await guard(() => api("PUT", `/api/projects/${S.p.id}`, { title }));
+  if (r) { S.p.title = title; loadProjects(); }
+}
+
+// ------------------------------------------------------------------ usar desde el celular (solo en la PC)
+async function phoneModal(action) {
+  const st = await guard(() => action ? api("POST", "/api/lan", { action }) : api("GET", "/api/lan"));
+  if (!st) return;
+  const pref = vistaPref();
+  const vista = `<div class="row wrap"><span class="hint">Vista en esta pantalla:</span>
+    <div class="seg vista-seg">${[["auto", "Automática"], ["movil", "📱 Celular"], ["pc", "🖥 PC"]].map(([k, t]) =>
+      `<button data-vista="${k}" class="${k === pref ? "active" : ""}">${t}</button>`).join("")}</div></div>`;
+  let html, buttons;
+  if (st.running) {
+    html = `
+      <div class="qr-wrap">
+        ${st.qr ? `<div class="qr">${st.qr}</div>` : ""}
+        <div style="flex:1;min-width:220px">
+          <ol class="steps">
+            <li>Conecta el celular a la <b>misma red Wi‑Fi</b> que esta PC.</li>
+            <li>Abre la <b>cámara</b> del celular y apunta al código QR (o escribe la dirección en su navegador).</li>
+            <li>Opcional: en el menú del navegador elige <b>«Añadir a pantalla de inicio»</b> para tenerlo como una app.</li>
+          </ol>
+          <div class="url-list">${st.urls.length ? st.urls.map(u => `<code>${esc(u)}</code>`).join("") :
+            `<p class="hint">No encontré la dirección de red de esta PC. ¿Está conectada al Wi‑Fi o por cable?</p>`}</div>
+          ${st.urls.length > 1 ? `<p class="hint">Si la primera no abre, prueba las otras.</p>` : ""}
+        </div>
+      </div>
+      <div class="box"><p class="hint" style="margin:0">La PC tiene que seguir encendida con AnimaPrompt abierto: los proyectos y la IA siguen
+      aquí y el celular solo es la pantalla. El código del QR es secreto: quien lo tenga puede entrar mientras esté en tu red.
+      Si Windows pregunta por el firewall, marca <b>«Redes privadas»</b> y pulsa <b>Permitir</b>.</p></div>
+      ${vista}`;
+    buttons = [
+      { label: "Cambiar código", cls: "ghost", onClick: () => { if (confirm("Los celulares conectados tendrán que volver a escanear el QR. ¿Seguir?")) phoneModal("regenerate"); } },
+      { label: "Desactivar", cls: "danger", onClick: () => phoneModal("disable") },
+      { label: "Cerrar", cls: "primary", onClick: closeModal },
+    ];
+  } else {
+    html = `
+      <p>Usa AnimaPrompt desde el navegador de tu celular, con una pantalla adaptada al teléfono:
+      escenas, edición por zonas con el dedo, película y trabajos.</p>
+      <ol class="steps">
+        <li>El celular y esta PC deben estar en la <b>misma red Wi‑Fi</b>.</li>
+        <li>Pulsa <b>Activar</b> y escanea el código QR que aparecerá.</li>
+        <li>Si Windows pregunta por el firewall, marca <b>«Redes privadas»</b> y pulsa <b>Permitir</b>.</li>
+      </ol>
+      ${st.error ? `<p class="hint" style="color:var(--err)">${esc(st.error)}</p>` : ""}
+      <p class="hint">Solo entra quien tenga el código secreto del QR. Puedes desactivarlo cuando quieras.</p>
+      ${vista}`;
+    buttons = [
+      { label: "Cerrar", onClick: closeModal },
+      { label: "📱 Activar acceso desde el celular", cls: "primary", onClick: () => phoneModal("enable") },
+    ];
+  }
+  openModal("📱 Usar desde el celular", html, buttons);
+  $$("#modalBody .vista-seg button").forEach(b => b.onclick = () => { closeModal(); setVista(b.dataset.vista); });
+}
+
 // ------------------------------------------------------------------ enlaces generales
 function bindUI() {
   bindTimeline();
@@ -1203,6 +1378,7 @@ function bindUI() {
   bindInspector();
   bindFilm();
   bindJobs();
+  bindMobile();
   $("#projectSelect").onchange = e => openProject(e.target.value);
   $("#btnNewProject").onclick = async () => {
     const title = prompt("Nombre del nuevo proyecto:", "Mi animación");
@@ -1213,15 +1389,16 @@ function bindUI() {
   let titleTimer;
   $("#projectTitle").addEventListener("input", e => {
     clearTimeout(titleTimer);
-    titleTimer = setTimeout(async () => { await guard(() => api("PUT", `/api/projects/${S.p.id}`, { title: e.target.value })); S.p.title = e.target.value; loadProjects(); }, 600);
+    titleTimer = setTimeout(() => saveProjectTitle(e.target.value), 600);
   });
   $("#btnProject").onclick = projectModal;
   $("#btnCharacters").onclick = charactersModal;
   $("#btnMusic").onclick = musicModal;
   $("#btnStoryboard").onclick = storyboardModal;
   $("#btnSettings").onclick = settingsModal;
+  $("#btnPhone").onclick = () => phoneModal();
   $("#modalClose").onclick = closeModal;
-  $("#modalBack").addEventListener("mousedown", e => { if (e.target.id === "modalBack") closeModal(); });
+  $("#modalBack").addEventListener("pointerdown", e => { if (e.target.id === "modalBack") closeModal(); });
   $("#btnAddScene").onclick = () => addScene(S.sel);
   $("#btnGenAll").onclick = async () => {
     await flushScene();
@@ -1237,7 +1414,7 @@ function bindUI() {
     const tag = (e.target.tagName || "").toLowerCase();
     if (["input", "textarea", "select"].includes(tag)) return;
     if (e.code === "Space" && S.view === "scene") { e.preventDefault(); togglePlay(); }
-    if (e.key === "Escape") { closeModal(); closeRegion(); }
+    if (e.key === "Escape") { closeModal(); closeRegion(); $("#mMenuBack").classList.add("hidden"); }
   });
   window.addEventListener("beforeunload", () => { if (S.pendingSid) flushScene(); });
 }

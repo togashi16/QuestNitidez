@@ -67,6 +67,8 @@ DEFAULTS: dict = {
     },
     "claude": {"api_key": "", "model": "claude-opus-5-5", "effort": "medium"},
     "general": {"parallel_jobs": 2, "max_poll_minutes": 20},
+    # acceso desde el celular (ver app/lan.py)
+    "lan": {"enabled": False, "token": "", "port": 7861},
 }
 
 SECRET_PATHS = [("replicate", "api_token"), ("fal", "api_key"), ("claude", "api_key")]
@@ -128,6 +130,7 @@ def public_view(settings: dict) -> dict:
         out[section][key] = ""
         out[section][key + "_set"] = bool(val)
         out[section][key + "_from_env"] = bool(val) and not (settings.get(section) or {}).get(key)
+    out.pop("lan", None)
     return out
 
 
@@ -135,6 +138,7 @@ def apply_update(current: dict, update: dict) -> dict:
     """Aplica cambios del formulario. Una clave vacía no borra la existente salvo
     que se envíe explícitamente "__borrar__"."""
     update = copy.deepcopy(update or {})
+    update.pop("lan", None)  # solo se cambia desde app/lan.py
     for section, key in SECRET_PATHS:
         sec = update.get(section)
         if not isinstance(sec, dict):

@@ -42,15 +42,20 @@ jobs:
       - name: Comprobar que el .exe arranca
         shell: pwsh
         run: |
-          $p = Start-Process -FilePath dist/AnimaPrompt/AnimaPrompt.exe -ArgumentList "--no-browser","--port","7899" -PassThru
+          $p = Start-Process -FilePath dist/AnimaPrompt/AnimaPrompt.exe -ArgumentList "--no-browser","--port","7899","--celular" -PassThru
           $ok = $false
           for ($i = 0; $i -lt 60 -and -not $ok; $i++) {
             Start-Sleep -Seconds 2
             try { $r = Invoke-WebRequest -UseBasicParsing http://127.0.0.1:7899/api/meta; $ok = $r.StatusCode -eq 200 } catch {}
           }
+          # acceso desde el celular: segundo servidor en el puerto siguiente
+          $cel = $false
+          try { $r = Invoke-WebRequest -UseBasicParsing http://127.0.0.1:7900/static/manifest.json; $cel = $r.StatusCode -eq 200 } catch {}
           Stop-Process -Id $p.Id -Force
+          Start-Sleep -Seconds 1
           Remove-Item -Recurse -Force dist/AnimaPrompt/datos -ErrorAction SilentlyContinue
           if (-not $ok) { Write-Output "::error::AnimaPrompt.exe no respondió"; exit 1 }
+          if (-not $cel) { Write-Output "::error::El acceso desde el celular no arrancó"; exit 1 }
 
       - name: Subir AnimaPrompt
         uses: actions/upload-artifact@v4

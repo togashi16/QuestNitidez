@@ -6,3 +6,4 @@ pillow>=10.1
 numpy>=1.26
 imageio-ffmpeg>=0.5
 anthropic>=2.20
+segno>=1.6
