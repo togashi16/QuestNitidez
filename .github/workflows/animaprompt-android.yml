@@ -111,8 +111,8 @@ jobs:
           ls -l animaprompt/android/ffmpeg/out/jniLibs/*/
           gradle -p animaprompt/android assembleRelease --stacktrace
           mkdir -p salida
-          cp animaprompt/android/app/build/outputs/apk/release/app-arm64-v8a-release.apk salida/AnimaPrompt.apk
-          cp animaprompt/android/app/build/outputs/apk/release/app-x86_64-release.apk salida/AnimaPrompt-x86_64.apk
+          cp animaprompt/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk salida/AnimaPrompt.apk
+          cp animaprompt/android/app/build/outputs/apk/x86_64/release/app-x86_64-release.apk salida/AnimaPrompt-x86_64.apk
           ls -l salida
       - uses: actions/upload-artifact@v4
         with:

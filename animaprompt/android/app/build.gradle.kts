@@ -55,8 +55,19 @@ android {
         targetSdk = 34
         versionCode = (System.getenv("ANIMA_VERSION_CODE") ?: "1").toInt()
         versionName = "1.0." + (System.getenv("ANIMA_VERSION_CODE") ?: "0")
-        ndk {
-            abiFilters += listOf("arm64-v8a", "x86_64")
+    }
+
+    // Un APK por tipo de procesador (Chaquopy lo pide así en vez de «splits»):
+    // arm64 para los celulares y x86_64 para el emulador.
+    flavorDimensions += "abi"
+    productFlavors {
+        create("arm64") {
+            dimension = "abi"
+            ndk { abiFilters += "arm64-v8a" }
+        }
+        create("x86_64") {
+            dimension = "abi"
+            ndk { abiFilters += "x86_64" }
         }
     }
 
@@ -76,16 +87,6 @@ android {
             isMinifyEnabled = false
             signingConfig = if (keystorePath != null) signingConfigs.getByName("anima")
             else signingConfigs.getByName("debug")
-        }
-    }
-
-    // Un APK por tipo de procesador: arm64-v8a (celulares) y x86_64 (emulador).
-    splits {
-        abi {
-            isEnable = true
-            reset()
-            include("arm64-v8a", "x86_64")
-            isUniversalApk = false
         }
     }
 
