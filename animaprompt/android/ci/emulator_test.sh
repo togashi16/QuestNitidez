@@ -39,6 +39,14 @@ adb forward tcp:7999 "tcp:$PORT" || exit 1
 
 python3 "$HERE/smoke_api.py" "http://127.0.0.1:7999" "$TOKEN" "$OUT"
 RC=$?
+if [ $RC -ne 0 ]; then
+  echo "=== Diagnóstico del fallo"
+  echo "Proceso de la app: $(adb shell pidof $PKG || echo 'no está vivo')"
+  adb shell dumpsys activity exit-info "$PKG" 2>/dev/null | head -60
+  adb logcat -d > "$OUT/logcat-fallo.txt" 2>&1
+  grep -E "F DEBUG|F libc|DEBUG   :|libc    :|lowmemorykiller|lmkd|ActivityManager: (Process|Killing|Force)|AndroidRuntime|python\.std(out|err)|AnimaPrompt|chaquopy|SIGSEGV|SIGABRT|backtrace|  #[0-9][0-9] pc" \
+    "$OUT/logcat-fallo.txt" | grep -v ANIMAPROMPT_URL | tail -150
+fi
 
 # Captura de la interfaz con el proyecto ya generado.
 adb shell am force-stop "$PKG"
