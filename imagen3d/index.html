@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Imagen a 3D</title>
-<meta name="claude:search" content="Herramienta que convierte imágenes de un objeto (frente, atrás, perfiles derecho e izquierdo y, opcionalmente, arriba) en un modelo 3D cerrado y con textura. Mide cada imagen, ajusta el modelo a todas las siluetas y lo escala a medidas reales; muestra un visor 3D con cotas y exporta GLB, OBJ y STL. Parecido a un generador de imagen a 3D o a una reconstrucción por siluetas.">
+<meta name="claude:search" content="Herramienta que convierte imágenes de un objeto o una persona (frente, atrás, perfiles y, opcionalmente, arriba) en un modelo 3D cerrado y con textura. Mide cada imagen, ajusta el modelo a todas las siluetas, separa brazos y piernas con una IA de pose y lo escala a medidas reales; visor 3D con cotas y exportación GLB, OBJ y STL. Parecido a un generador de imagen a 3D o a una reconstrucción por siluetas.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;600&display=swap" rel="stylesheet">
@@ -101,6 +101,12 @@ input[type=checkbox]{accent-color:var(--acento);width:20px;height:20px}
 .pasos div:first-child{border-top-color:var(--acento)}
 .resultados{background:var(--panel);border-block:1px solid var(--linea)}
 .oculto{display:none!important}
+.cuerpo-estado{font-size:14px;margin:6px 0 10px;color:var(--suave)}
+.cuerpo-estado b{color:var(--ink)}
+.modal{position:fixed;inset:0;background:rgba(6,34,46,.55);display:grid;place-items:center;z-index:50;padding:12px}
+.modal-caja{background:var(--panel);border-radius:14px;padding:14px;width:min(760px,100%);max-height:calc(100vh - 24px);display:flex;flex-direction:column;gap:10px;overflow:auto}
+#editorLienzo{width:100%;height:min(60vh,620px);background:var(--bg);border-radius:10px;touch-action:none;cursor:grab;display:block}
+#editorLienzo.arrastrando{cursor:grabbing}
 .mensaje{font-size:14px;margin-top:8px;color:var(--suave)}
 .mensaje.error{color:var(--acento);font-weight:600}
 @media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
@@ -150,7 +156,8 @@ input[type=checkbox]{accent-color:var(--acento);width:20px;height:20px}
         <div class="fila">
           <button class="chip" id="cargarVarias">Cargar varias</button>
           <button class="chip" id="cargarHoja">Hoja de turnaround</button>
-          <button class="chip" id="ejemplo">Ejemplo</button>
+          <button class="chip" id="ejemplo" title="Ejemplo: pingüino de 17,4 cm">Pingüino</button>
+          <button class="chip" id="ejemploPersona" title="Ejemplo: persona con los brazos pegados al cuerpo">Persona</button>
         </div>
       </div>
       <div class="ranuras" id="ranuras"></div>
@@ -159,6 +166,17 @@ input[type=checkbox]{accent-color:var(--acento);width:20px;height:20px}
       <input type="file" id="archivos" accept="image/*" multiple hidden>
       <input type="file" id="archivoHoja" accept="image/*" hidden>
       <div class="mensaje" id="mensaje"></div>
+    </div>
+
+    <div class="caja" id="cajaCuerpo">
+      <div class="fila" style="justify-content:space-between">
+        <h3 style="margin:0">Figura humana</h3>
+        <label class="check"><input type="checkbox" id="cuerpoIA" checked> Detectar con IA</label>
+      </div>
+      <p class="cuerpo-estado" id="cuerpoEstado" role="status">Si las imágenes son de una persona, la IA marca su esqueleto y el programa separa brazos y piernas aunque toquen el cuerpo.</p>
+      <div class="fila">
+        <button class="chip" id="editarEsqueleto">Revisar esqueleto</button>
+      </div>
     </div>
 
     <div class="caja">
@@ -241,6 +259,7 @@ input[type=checkbox]{accent-color:var(--acento);width:20px;height:20px}
         <span>Triángulos <b id="rTri">–</b></span>
         <span>Sección <b id="rForma">–</b></span>
         <span>Tiempo <b id="rTiempo">–</b></span>
+        <span>Figura humana <b id="rCuerpo">–</b></span>
       </div>
       <h3 style="margin-top:22px">Descargar</h3>
       <div class="descargas">
@@ -270,14 +289,32 @@ input[type=checkbox]{accent-color:var(--acento);width:20px;height:20px}
     <div><h3>Fondo liso</h3><p>Fondo de un solo color o PNG transparente. Revisa la zona tachada de cada miniatura: es lo que se tomó como fondo.</p></div>
     <div><h3>Perfiles bien orientados</h3><p>En «Derecho» el objeto mira a la derecha de la imagen; en «Izquierdo», a la izquierda. Si no, el programa lo corrige o puedes voltearlo.</p></div>
     <div><h3>Vista de arriba para objetos rectos</h3><p>Muebles, cajas o aparatos: añade la vista superior y la sección se vuelve recta sola. Para figuras y botellas, redonda.</p></div>
-    <div><h3>Brazos separados</h3><p>Personajes en pose T o A: si los brazos o aletas tocan el cuerpo de frente, el programa no puede saber dónde acaba uno y empieza el otro.</p></div>
+    <div><h3>Personas</h3><p>La IA marca hombros, codos, muñecas, caderas, rodillas y tobillos; los bordes de cada brazo salen de la silueta y de la foto, aunque esté pegado al cuerpo. Revisa los puntos con «Revisar esqueleto».</p></div>
   </div>
   <p class="nota" style="margin-top:18px">Lo que ninguna imagen muestra (el interior de una taza, huecos que no se ven de frente ni de lado) no se puede medir: el programa lo cierra con la forma más simple coherente con todas las siluetas. Todo se procesa en tu navegador; las imágenes no se suben a ningún sitio.</p>
 </section>
 
+<div class="modal oculto" id="editor" role="dialog" aria-modal="true" aria-labelledby="editorTitulo">
+  <div class="modal-caja">
+    <div class="fila" style="justify-content:space-between">
+      <h3 id="editorTitulo" style="margin:0">Esqueleto</h3>
+      <button class="boton" id="editorListo">Listo</button>
+    </div>
+    <div class="grupo" id="editorVistas" role="group" aria-label="Vista"></div>
+    <canvas id="editorLienzo" aria-label="Imagen con el esqueleto; arrastra los puntos"></canvas>
+    <p class="nota" id="editorNota" style="margin:0">Arrastra cada punto a su articulación. Rosa: lado izquierdo de la persona; oscuro: lado derecho.</p>
+    <div class="fila">
+      <button class="chip" id="editorIA">Detectar con IA</button>
+      <button class="chip" id="editorPlantilla">Colocar plantilla</button>
+      <button class="chip" id="editorQuitar">No usar esta vista</button>
+    </div>
+  </div>
+</div>
+
 <script src="nucleo.js"></script>
 <script src="visor.js"></script>
 <script src="ejemplo.js"></script>
+<script src="ia.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

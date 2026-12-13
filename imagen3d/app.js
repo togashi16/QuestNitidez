@@ -16,7 +16,7 @@
   const UNI = { mm: 0.001, cm: 0.01, m: 1, in: 0.0254 };
   const ETQ = { mm: 'mm', cm: 'cm', m: 'm', in: 'pulg' };
 
-  const estado = { vistas: {}, analisis: {}, resultado: null, generadoAlgunaVez: false };
+  const estado = { vistas: {}, analisis: {}, resultado: null, generadoAlgunaVez: false, cuerpo: { ia: {}, manual: {} } };
 
   /* ---------------- trabajador en segundo plano ---------------- */
   const codigoWorker = `const N = (${Nucleo3D.toString()})();
@@ -103,8 +103,8 @@
     return v.espejo;
   }
 
-  function ponerVista(id, img, nombre) {
-    estado.vistas[id] = { base: img, nombre, volteada: false, espejo: null };
+  function ponerVista(id, img, nombre, sinPersona = false) {
+    estado.vistas[id] = { base: img, nombre, volteada: false, espejo: null, sinPersona };
     delete estado.analisis[id];
   }
 
@@ -181,6 +181,9 @@
       }
       med.textContent = b ? `${b.ancho} × ${b.alto} px medidos` : 'No se encontró el objeto';
     } else med.textContent = 'Midiendo…';
+    const act = esqueletosActivos();
+    const esq = act && act[id];
+    if (esq) dibujarEsqueleto(ctx, esq, (u, w) => [dx + u * k, dy + w * k], 1.4 * dpr, 2.4 * dpr);
   }
 
   function pintarRanuras() { for (const v of VISTAS) pintarRanura(v.id); }
@@ -281,10 +284,293 @@
     }
     pintarRanuras();
     programarGeneracion(true);
+    detectarCuerpo();
   }
 
+  /* ---------------- figura humana (IA de pose) ---------------- */
+  const VISTAS_CUERPO = ['frente', 'atras', 'derecha', 'izquierda'];
+  const HUESOS = [
+    ['hombroIzq', 'hombroDer'], ['caderaIzq', 'caderaDer'], ['hombroIzq', 'caderaIzq'], ['hombroDer', 'caderaDer'],
+    ...['Izq', 'Der'].flatMap(l => [['hombro' + l, 'codo' + l], ['codo' + l, 'muneca' + l], ['muneca' + l, 'mano' + l],
+      ['cadera' + l, 'rodilla' + l], ['rodilla' + l, 'tobillo' + l]]),
+  ];
+  const ARTICULACIONES = [...new Set(HUESOS.flat())];
+  let firmaCuerpo = '';
+  const EN_VISTA = { frente: 'el frente', atras: 'la espalda', derecha: 'el perfil derecho', izquierda: 'el perfil izquierdo' };
+
+  /** Esqueleto vigente de una vista: el corregido a mano o el de la IA (si es de esta misma imagen). */
+  function esqueletoDeVista(id) {
+    const img = estado.vistas[id] && efectiva(id);
+    if (!img) return null;
+    const m = estado.cuerpo.manual[id];
+    if (m && m.img === img) return m.esq;
+    const a = estado.cuerpo.ia[id];
+    return a && a.img === img ? a.esq : null;
+  }
+
+  /** Esqueletos que se envían a la reconstrucción (o null si no hay una persona). */
+  function esqueletosActivos() {
+    const out = {};
+    for (const id of VISTAS_CUERPO) {
+      const e = esqueletoDeVista(id);
+      if (!e) continue;
+      const manual = estado.cuerpo.manual[id] && estado.cuerpo.manual[id].img === efectiva(id);
+      if (!manual && !$('cuerpoIA').checked) continue;
+      out[id] = e;
+    }
+    return out.frente || out.atras ? out : null;
+  }
+
+  function dibujarEsqueleto(ctx, esq, aLienzo, grosor, radio) {
+    ctx.save();
+    ctx.lineCap = 'round';
+    // las articulaciones que la IA no ve (confianza < 0,3) no se usan: se dibujan tenues
+    const tenue = n => esq[n][2] != null && esq[n][2] < 0.3;
+    HUESOS.forEach(([a, b], i) => {
+      if (!esq[a] || !esq[b]) return;
+      ctx.globalAlpha = tenue(a) || tenue(b) ? 0.3 : 1;
+      const p = aLienzo(esq[a][0], esq[a][1]), q = aLienzo(esq[b][0], esq[b][1]);
+      // los 4 primeros son el tronco (gris); brazos y piernas llevan el color de su lado
+      ctx.strokeStyle = i < 4 ? '#7a8f98' : a.endsWith('Izq') ? '#ff2e7e' : '#06222e';
+      ctx.lineWidth = grosor;
+      ctx.beginPath(); ctx.moveTo(p[0], p[1]); ctx.lineTo(q[0], q[1]); ctx.stroke();
+    });
+    for (const n of ARTICULACIONES) {
+      if (!esq[n]) continue;
+      ctx.globalAlpha = tenue(n) ? 0.3 : 1;
+      const p = aLienzo(esq[n][0], esq[n][1]);
+      ctx.fillStyle = n.endsWith('Izq') ? '#ff2e7e' : '#06222e';
+      ctx.strokeStyle = '#fff';
+      ctx.lineWidth = Math.max(1, grosor * 0.6);
+      ctx.beginPath(); ctx.arc(p[0], p[1], radio, 0, 2 * Math.PI); ctx.fill(); ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  /**
+   * ¿La pose es fiable? Las articulaciones clave deben verse bien y caer dentro
+   * de la silueta medida (así un objeto que no es una persona no se deforma).
+   */
+  function valorarPose(id, lm) {
+    if (!lm) return null;
+    const an = estado.analisis[id];
+    const img = efectiva(id);
+    const dentro = i => {
+      if (!an || !an.mask) return true;
+      const [u, v] = lm[i];
+      for (let dy = -3; dy <= 3; dy += 3) for (let dx = -3; dx <= 3; dx += 3) {
+        const x = Math.round(u + dx), y = Math.round(v + dy);
+        if (x >= 0 && y >= 0 && x < img.w && y < img.h && an.mask[y * img.w + x]) return true;
+      }
+      return false;
+    };
+    const media = idx => idx.reduce((s, i) => s + lm[i][2], 0) / idx.length;
+    const enSilueta = idx => idx.filter(dentro).length / idx.length;
+    let ok;
+    if (id === 'frente' || id === 'atras') {
+      const clave = [11, 12, 13, 14, 15, 16, 23, 24];
+      ok = media(clave) >= 0.5 && enSilueta(clave) >= 0.75;
+    } else {
+      const cad = Math.max(media([11, 13, 15]), media([12, 14, 16]));
+      ok = cad >= 0.5 && enSilueta([11, 12, 13, 14, 15, 16, 23, 24]) >= 0.6;
+    }
+    return ok ? N.esqueletoDesdePose(lm) : null;
+  }
+
+  function textoCuerpo(html) { $('cuerpoEstado').innerHTML = html; }
+
+  function resumenCuerpo() {
+    const act = esqueletosActivos();
+    if (!$('cuerpoIA').checked && !act) { textoCuerpo('Detección desactivada: se usa la forma normal.'); return; }
+    if (!act) {
+      const algunaIA = VISTAS_CUERPO.some(id => estado.cuerpo.ia[id] && estado.cuerpo.ia[id].img === efectiva(id));
+      textoCuerpo(algunaIA || VISTAS_CUERPO.every(id => !estado.vistas[id] || estado.vistas[id].sinPersona)
+        ? 'No hay una persona en las imágenes: se usa la forma normal. Si la hay, colócala con «Revisar esqueleto».'
+        : 'Si las imágenes son de una persona, la IA marca su esqueleto y el programa separa brazos y piernas aunque toquen el cuerpo.');
+      return;
+    }
+    const nombres = VISTAS_CUERPO.filter(id => act[id]).map(id => EN_VISTA[id]);
+    const lista = nombres.length > 1 ? nombres.slice(0, -1).join(', ') + ' y ' + nombres[nombres.length - 1] : nombres[0];
+    textoCuerpo(`<b>Persona detectada</b> en ${lista}. Brazos y piernas se separan siguiendo el esqueleto; los bordes salen de la silueta y de la foto.`);
+  }
+
+  let deteccionEnCurso = 0;
+  async function detectarCuerpo(forzar = []) {
+    const turno = ++deteccionEnCurso;
+    if ($('cuerpoIA').checked && typeof IAPose !== 'undefined') {
+      const pendientes = VISTAS_CUERPO.filter(id => {
+        const v = estado.vistas[id];
+        if (!v || v.sinPersona || !estado.analisis[id]) return false;
+        const a = estado.cuerpo.ia[id];
+        return forzar.includes(id) || !a || a.img !== efectiva(id);
+      });
+      if (pendientes.length) {
+        // primero el frente: si no hay persona de frente, no se buscan en el resto
+        pendientes.sort((p, q) => VISTAS_CUERPO.indexOf(p) - VISTAS_CUERPO.indexOf(q));
+        try {
+          textoCuerpo('Cargando la IA de pose (unos 25 MB, solo la primera vez)…');
+          await IAPose.cargar();
+          for (const id of pendientes) {
+            if (turno !== deteccionEnCurso) return;
+            const img = efectiva(id);
+            if (!img) continue;
+            textoCuerpo(`Buscando una persona en ${EN_VISTA[id]}…`);
+            const lm = await IAPose.detectar(img.canvas);
+            estado.cuerpo.ia[id] = { img, lm, esq: valorarPose(id, lm) };
+            if ((id === 'frente' || (id === 'atras' && !estado.vistas.frente)) && !estado.cuerpo.ia[id].esq) {
+              // de frente no hay persona: no hace falta mirar los perfiles
+              for (const r of pendientes) if (r !== id && estado.vistas[r]) estado.cuerpo.ia[r] = { img: efectiva(r), lm: null, esq: null };
+              break;
+            }
+          }
+        } catch (e) {
+          if (turno !== deteccionEnCurso) return;
+          textoCuerpo(`La IA de pose no está disponible aquí (${String(e.message).replace(/\.$/, "")}). Puedes colocar el esqueleto a mano con «Revisar esqueleto».`);
+          pintarRanuras();
+          return;
+        }
+      }
+    }
+    if (turno !== deteccionEnCurso) return;
+    pintarRanuras();
+    resumenCuerpo();
+    const firma = JSON.stringify(esqueletosActivos());
+    if (firma !== firmaCuerpo) { firmaCuerpo = firma; programarGeneracion(true); }
+  }
+
+  $('cuerpoIA').addEventListener('change', () => { guardarAjustes(); detectarCuerpo(); });
+
+  /* --- editor del esqueleto --- */
+  const editor = { id: null, arrastre: null, cambio: false, k: 1, dx: 0, dy: 0 };
+
+  function plantilla(id) {
+    const an = estado.analisis[id];
+    const b = an && an.bbox;
+    if (!b) return null;
+    const H = b.alto, cx = b.cx, y0 = b.y0;
+    const e = {};
+    const hombro = Math.min(0.115 * H, 0.4 * b.ancho);
+    // proporciones típicas de un adulto de pie (fracción de la altura desde la cabeza)
+    const alturas = { hombro: 0.19, codo: 0.35, muneca: 0.49, mano: 0.58, cadera: 0.47, rodilla: 0.7, tobillo: 0.95 };
+    const ancho = { hombro, codo: hombro + 0.01 * H, muneca: hombro + 0.015 * H, mano: hombro + 0.015 * H, cadera: 0.055 * H, rodilla: 0.05 * H, tobillo: 0.045 * H };
+    const perfil = id === 'derecha' || id === 'izquierda';
+    for (const [art, f] of Object.entries(alturas)) {
+      for (const [lado, sx] of [['Izq', 1], ['Der', -1]]) {
+        // de frente la izquierda de la persona queda a la derecha de la imagen; de espaldas, al revés
+        const signo = id === 'atras' ? -sx : sx;
+        e[art + lado] = [perfil ? cx : cx + signo * ancho[art], y0 + f * H, 1];
+      }
+    }
+    if (perfil) {
+      // de perfil solo se ve bien el brazo del lado de la cámara
+      const oculto = id === 'derecha' ? 'Izq' : 'Der';
+      for (const art of ['hombro', 'codo', 'muneca', 'mano']) e[art + oculto][2] = 0.2;
+    }
+    return e;
+  }
+
+  function abrirEditor(id) {
+    const ids = VISTAS_CUERPO.filter(v => estado.vistas[v]);
+    if (!ids.length) { mensaje('Carga primero las vistas.', true); return; }
+    editor.id = ids.includes(id) ? id : ids[0];
+    editor.cambio = false;
+    const g = $('editorVistas');
+    g.textContent = '';
+    for (const v of ids) {
+      const b = document.createElement('button');
+      b.type = 'button'; b.dataset.vista = v; b.textContent = NOMBRE[v];
+      g.appendChild(b);
+    }
+    $('editor').classList.remove('oculto');
+    pintarEditor();
+    $('editorListo').focus();
+  }
+
+  function cerrarEditor() {
+    $('editor').classList.add('oculto');
+    if (editor.cambio) { pintarRanuras(); resumenCuerpo(); firmaCuerpo = JSON.stringify(esqueletosActivos()); programarGeneracion(true); }
+  }
+
+  function pintarEditor() {
+    const id = editor.id, img = efectiva(id);
+    for (const b of $('editorVistas').querySelectorAll('button')) b.setAttribute('aria-pressed', String(b.dataset.vista === id));
+    const c = $('editorLienzo');
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    c.width = Math.round(c.clientWidth * dpr); c.height = Math.round(c.clientHeight * dpr);
+    const ctx = c.getContext('2d');
+    const k = Math.min(c.width / img.w, c.height / img.h);
+    editor.k = k / dpr; editor.dx = (c.width - img.w * k) / 2 / dpr; editor.dy = (c.height - img.h * k) / 2 / dpr; editor.dpr = dpr;
+    ctx.clearRect(0, 0, c.width, c.height);
+    ctx.drawImage(img.canvas, (c.width - img.w * k) / 2, (c.height - img.h * k) / 2, img.w * k, img.h * k);
+    const esq = esqueletoDeVista(id);
+    if (esq) dibujarEsqueleto(ctx, esq, (u, w) => [(editor.dx + u * editor.k) * dpr, (editor.dy + w * editor.k) * dpr], 2.5 * dpr, 7 * dpr);
+    $('editorNota').textContent = esq
+      ? 'Arrastra cada punto a su articulación. Rosa: lado izquierdo de la persona; oscuro: lado derecho.'
+      : 'Sin esqueleto en esta vista. Usa «Detectar con IA» o «Colocar plantilla» y ajusta los puntos.';
+  }
+
+  function guardarManual(id, esq) {
+    estado.cuerpo.manual[id] = { img: efectiva(id), esq };
+    editor.cambio = true;
+  }
+
+  $('editarEsqueleto').addEventListener('click', () => abrirEditor('frente'));
+  $('editorListo').addEventListener('click', cerrarEditor);
+  document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('editor').classList.contains('oculto')) cerrarEditor(); });
+  $('editor').addEventListener('click', e => { if (e.target === $('editor')) cerrarEditor(); });
+  $('editorVistas').addEventListener('click', e => { const v = e.target.dataset.vista; if (v) { editor.id = v; pintarEditor(); } });
+  $('editorPlantilla').addEventListener('click', () => { const p = plantilla(editor.id); if (p) { guardarManual(editor.id, p); pintarEditor(); } });
+  $('editorQuitar').addEventListener('click', () => { guardarManual(editor.id, null); pintarEditor(); });
+  $('editorIA').addEventListener('click', async () => {
+    const id = editor.id;
+    delete estado.cuerpo.manual[id];
+    editor.cambio = true;
+    $('editorNota').textContent = 'Buscando la pose…';
+    try {
+      await IAPose.cargar();
+      const img = efectiva(id);
+      const lm = await IAPose.detectar(img.canvas);
+      const esq = lm ? N.esqueletoDesdePose(lm) : null;
+      estado.cuerpo.ia[id] = { img, lm, esq: valorarPose(id, lm) };
+      if (esq && !estado.cuerpo.ia[id].esq) guardarManual(id, esq); // la usuaria la pidió: se muestra aunque dude
+      pintarEditor();
+      if (!esq) $('editorNota').textContent = 'La IA no encontró una persona en esta vista. Prueba con «Colocar plantilla».';
+    } catch (e) { $('editorNota').textContent = `La IA de pose no está disponible aquí (${String(e.message).replace(/\.$/, "")}).`; }
+  });
+
+  const lienzoEd = $('editorLienzo');
+  const aImagen = e => { const r = lienzoEd.getBoundingClientRect(); return [(e.clientX - r.left - editor.dx) / editor.k, (e.clientY - r.top - editor.dy) / editor.k]; };
+  lienzoEd.addEventListener('pointerdown', e => {
+    const esq = esqueletoDeVista(editor.id);
+    if (!esq) return;
+    const [u, v] = aImagen(e);
+    let mejor = null, md = (18 / editor.k) ** 2;
+    for (const n of ARTICULACIONES) {
+      if (!esq[n]) continue;
+      const d = (esq[n][0] - u) ** 2 + (esq[n][1] - v) ** 2;
+      if (d < md) { md = d; mejor = n; }
+    }
+    if (!mejor) return;
+    const copia = JSON.parse(JSON.stringify(esq));
+    guardarManual(editor.id, copia);
+    editor.arrastre = mejor;
+    lienzoEd.classList.add('arrastrando');
+    lienzoEd.setPointerCapture(e.pointerId);
+  });
+  lienzoEd.addEventListener('pointermove', e => {
+    if (!editor.arrastre) return;
+    const esq = estado.cuerpo.manual[editor.id].esq;
+    const [u, v] = aImagen(e);
+    esq[editor.arrastre] = [u, v, 1];
+    pintarEditor();
+  });
+  const soltar = () => { editor.arrastre = null; lienzoEd.classList.remove('arrastrando'); };
+  lienzoEd.addEventListener('pointerup', soltar);
+  lienzoEd.addEventListener('pointercancel', soltar);
+  new ResizeObserver(() => { if (!$('editor').classList.contains('oculto')) pintarEditor(); }).observe(lienzoEd);
+
   /* ---------------- opciones ---------------- */
-  const AJUSTES = ['resolucion', 'forma', 'suavizado', 'tolerancia', 'combinar', 'tamTextura', 'ratio', 'huecos', 'autoOrientar'];
+  const AJUSTES = ['resolucion', 'forma', 'suavizado', 'tolerancia', 'combinar', 'tamTextura', 'ratio', 'huecos', 'autoOrientar', 'cuerpoIA'];
   function opcionesFondo() { return { tolerancia: +$('tolerancia').value, huecos: $('huecos').checked }; }
   function opciones() {
     const forma = $('forma').value;
@@ -316,7 +602,7 @@
     $(k).addEventListener('change', () => {
       guardarAjustes();
       if (k === 'tolerancia' || k === 'huecos') { estado.analisis = {}; cambioVistas(false); }
-      else if (k !== 'autoOrientar') programarGeneracion(true);
+      else if (k !== 'autoOrientar' && k !== 'cuerpoIA') programarGeneracion(true);
     });
   }
   for (const k of ['medidaTipo', 'medidaValor', 'medidaUnidad']) $(k).addEventListener('input', () => { if (estado.resultado) actualizarMedidas(); });
@@ -337,6 +623,8 @@
     const w = wRecon = crearWorker();
     const imagenes = {};
     for (const id of Object.keys(estado.vistas)) { const e = efectiva(id); imagenes[id] = { w: e.w, h: e.h, data: e.data }; }
+    const esq = esqueletosActivos();
+    if (esq) imagenes.esqueleto = esq;
     $('progreso').classList.add('activo');
     $('generar').disabled = true;
     $('generar').textContent = 'Generando…';
@@ -404,6 +692,17 @@
     $('rTri').textContent = num(inf.triangulos, 0);
     $('rForma').textContent = inf.exponente === 'caja' ? 'caja' : Math.abs(inf.exponente - 2) < 0.08 ? 'redonda' : `superelipse ${num(+inf.exponente, 1)}`;
     $('rTiempo').textContent = `${num(inf.tiempos.total / 1000, 1)} s`;
+    const cu = inf.cuerpo;
+    const avisosCuerpo = [];
+    if (cu) {
+      const brazos = Object.values(cu.brazos || {}).filter(b => b.usado).length;
+      const piernas = cu.piernas && cu.piernas.usado;
+      $('rCuerpo').textContent = brazos || piernas ? [brazos ? (brazos === 2 ? 'brazos' : '1 brazo') : '', piernas ? 'piernas' : ''].filter(Boolean).join(' y ') + ' separados' : 'no se pudo separar';
+      for (const [n, b] of Object.entries(cu.brazos || {})) {
+        if (!b.usado) avisosCuerpo.push(`No separé el brazo ${n === 'brazoIzq' ? 'izquierdo' : 'derecho'}: ${b.motivo}. Revisa su esqueleto.`);
+      }
+      avisosCuerpo.push(...(cu.avisos || []));
+    } else $('rCuerpo').textContent = 'no';
     const filas = VISTAS.filter(v => inf.vistas[v.id]).map(v => {
       const f = inf.vistas[v.id];
       return { t: v.nombre, p: f.iou, e: `${num(100 * f.iou, 1)} % · ${num(f.errorMedioPx, 1)} px` };
@@ -415,11 +714,12 @@
     pintarBarras($('consistencia'), cons);
     const av = $('avisos');
     av.textContent = '';
-    const lista = inf.avisos.length ? inf.avisos : ['Sin avisos: las vistas cuadran entre sí.'];
+    const todos = [...inf.avisos, ...avisosCuerpo];
+    const lista = todos.length ? todos : ['Sin avisos: las vistas cuadran entre sí.'];
     for (const t of lista) {
       const li = document.createElement('li');
       li.textContent = t;
-      if (!inf.avisos.length) li.className = 'ok';
+      if (!todos.length) li.className = 'ok';
       av.appendChild(li);
     }
     for (const b of ['dGLB', 'dOBJ', 'dSTL']) $(b).disabled = false;
@@ -553,17 +853,30 @@
 
   async function cargarEjemplo() {
     estado.vistas = {}; estado.analisis = {};
-    for (const v of VISTAS) ponerVista(v.id, await aRGBA(EJEMPLO[v.id]), `pinguino_${v.id}.png`);
+    // el pingüino no es una persona: no hace falta cargar la IA de pose
+    for (const v of VISTAS) ponerVista(v.id, await aRGBA(EJEMPLO[v.id]), `pinguino_${v.id}.png`, true);
     $('medidaTipo').value = 'alto'; $('medidaValor').value = '17.4'; $('medidaUnidad').value = 'cm';
+    $('notaEjemplo').textContent = 'Imágenes de muestra: un pingüino de 17,4 cm. Toca una vista para cambiarla o arrastra tus imágenes encima.';
+    $('notaEjemplo').classList.remove('oculto');
+    mensaje('');
+    await cambioVistas(true);
+  }
+  async function cargarPersona() {
+    estado.vistas = {}; estado.analisis = {};
+    for (const id of VISTAS_CUERPO) ponerVista(id, await aRGBA(EJEMPLO_HUMANO[id]), `persona_${id}.png`);
+    $('medidaTipo').value = 'alto'; $('medidaValor').value = '169.6'; $('medidaUnidad').value = 'cm';
+    $('notaEjemplo').textContent = 'Imágenes de muestra: una persona de 169,6 cm con los brazos pegados al cuerpo de hombro a mano. La IA marca el esqueleto y el programa separa brazos y piernas.';
     $('notaEjemplo').classList.remove('oculto');
     mensaje('');
     await cambioVistas(true);
   }
   $('ejemplo').addEventListener('click', cargarEjemplo);
+  $('ejemploPersona').addEventListener('click', () => cargarPersona().catch(e => mensaje(e.message, true)));
 
   // Arranca con el ejemplo listo para usar (salvo que se pida la hoja: #hoja)
   if (location.hash === '#hoja' && typeof EJEMPLO !== 'undefined') cargarHoja(EJEMPLO.hoja_turnaround, 'hoja_turnaround.png').catch(e => mensaje(e.message, true));
+  else if (location.hash === '#persona' && typeof EJEMPLO_HUMANO !== 'undefined') cargarPersona().catch(e => mensaje(e.message, true));
   else if (typeof EJEMPLO !== 'undefined') cargarEjemplo().catch(e => mensaje(e.message, true));
 
-  window.__imagen3d = { estado, generar, visor };
+  window.__imagen3d = { estado, generar, visor, detectarCuerpo, esqueletosActivos, abrirEditor };
 }

@@ -645,6 +645,789 @@ function Nucleo3D() {
     return (lo + hi) / 2;
   }
 
+  /* ------------------------------------------------------------------ */
+  /* Figura humana: brazos y piernas separados con el esqueleto (IA)     */
+  /* ------------------------------------------------------------------ */
+  /*
+   * El esqueleto (hombros, codos, muñecas, caderas...) lo detecta la IA en cada
+   * foto; aquí solo dice POR DÓNDE va cada extremidad. Los bordes salen de las
+   * imágenes: el contorno exterior es la silueta (exacto) y, donde el brazo toca
+   * el cuerpo, la costura se busca en los bordes de color y sombra de la foto,
+   * con el ancho típico de un brazo como guía. Cada brazo se modela como un tubo
+   * a lo largo del hueso, el tronco sin brazos y las piernas cortadas por su
+   * costura. Todo sigue recortado por las siluetas: no se añade nada que no se vea.
+   */
+
+  const CADENAS = {
+    brazoIzq: ['hombroIzq', 'codoIzq', 'munecaIzq', 'manoIzq'],
+    brazoDer: ['hombroDer', 'codoDer', 'munecaDer', 'manoDer'],
+    piernaIzq: ['caderaIzq', 'rodillaIzq', 'tobilloIzq'],
+    piernaDer: ['caderaDer', 'rodillaDer', 'tobilloDer'],
+  };
+  // Semiancho típico en cada articulación de la cadena, en fracción del ancho de hombros.
+  const RADIO_TIPICO = { brazo: [0.145, 0.105, 0.075, 0.07], pierna: [0.235, 0.15, 0.1] };
+
+  // Puntos del modelo de pose de MediaPipe (BlazePose, 33 puntos) que usa el programa.
+  const INDICES_POSE = {
+    nariz: 0, hombroIzq: 11, hombroDer: 12, codoIzq: 13, codoDer: 14, munecaIzq: 15, munecaDer: 16,
+    caderaIzq: 23, caderaDer: 24, rodillaIzq: 25, rodillaDer: 26, tobilloIzq: 27, tobilloDer: 28,
+    talonIzq: 29, talonDer: 30, pieIzq: 31, pieDer: 32,
+  };
+
+  /**
+   * Convierte los 33 puntos de la pose ([u, v, visibilidad] en píxeles de la
+   * imagen) en las articulaciones con nombre. La punta de la mano se estima
+   * prolongando muñeca → nudillos.
+   */
+  function esqueletoDesdePose(lm) {
+    const e = {};
+    for (const [k, i] of Object.entries(INDICES_POSE)) if (lm[i]) e[k] = [lm[i][0], lm[i][1], lm[i][2] ?? 1];
+    for (const [lado, mu, me, ind] of [['Izq', 15, 17, 19], ['Der', 16, 18, 20]]) {
+      const w = lm[mu], p = lm[me], q = lm[ind];
+      if (!w || !p || !q) continue;
+      const cx = (p[0] + q[0]) / 2, cy = (p[1] + q[1]) / 2;
+      e['mano' + lado] = [w[0] + 2 * (cx - w[0]), w[1] + 2 * (cy - w[1]), Math.min(w[2] ?? 1, p[2] ?? 1, q[2] ?? 1)];
+    }
+    return e;
+  }
+
+  /**
+   * En una persona, los huecos cerrados del color del fondo que quedan entre un
+   * brazo y el tronco (o entre las piernas) son reales: por ahí se ve el fondo.
+   * La segmentación los tapa por ser pequeños y el modelo los rellenaría con
+   * una forma que la foto no muestra. Aquí se abren, solo en frente y espalda y
+   * solo si el hueco está entre el hueso del brazo y el eje del tronco, pegado
+   * al brazo (un estampado del pecho, lejos del brazo, no se toca).
+   * Devuelve los píxeles abiertos.
+   */
+  function abrirHuecosCuerpo(v, esq, tol = 12) {
+    if (!v.fondo || !esq) return 0; // con transparencia los huecos ya vienen de la imagen
+    const { img, mask } = v;
+    const { w, h, data } = img;
+    const P = nom => (esq[nom] && (esq[nom][2] ?? 1) >= 0.3 ? esq[nom] : null);
+    const medio = (a, b) => (a && b ? [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2] : a || b);
+    const hombro = medio(P('hombroIzq'), P('hombroDer')), cadera = medio(P('caderaIzq'), P('caderaDer'));
+    if (!hombro || !cadera || cadera[1] - hombro[1] < 10) return 0;
+    const escala = cadera[1] - hombro[1]; // largo del tronco en píxeles
+    const ejeU = vv => hombro[0] + clamp((vv - hombro[1]) / escala, 0, 1.6) * (cadera[0] - hombro[0]);
+    const cad = {};
+    for (const [nom, arts] of Object.entries(CADENAS)) { const c = arts.map(P); cad[nom] = c.every(Boolean) ? c : null; }
+    const uEn = (c, vv) => {
+      for (let i = 0; i + 1 < c.length; i++) {
+        const a = c[i], b = c[i + 1];
+        if (vv >= Math.min(a[1], b[1]) && vv <= Math.max(a[1], b[1]) && a[1] !== b[1]) return a[0] + (vv - a[1]) / (b[1] - a[1]) * (b[0] - a[0]);
+      }
+      return null;
+    };
+    const distCadena = (c, x, y) => {
+      let d = INF;
+      for (let i = 0; i + 1 < c.length; i++) {
+        const [ax, ay] = c[i], [bx, by] = c[i + 1];
+        const ux = bx - ax, uy = by - ay, l2 = ux * ux + uy * uy || 1;
+        const t = clamp(((x - ax) * ux + (y - ay) * uy) / l2, 0, 1);
+        d = Math.min(d, Math.hypot(x - ax - t * ux, y - ay - t * uy));
+      }
+      return d;
+    };
+    const f = v.fondo, lim = tol * 0.6 * 4.416;
+    const pareceFondo = i => {
+      const dr = data[4 * i] - f[0], dg = data[4 * i + 1] - f[1], db = data[4 * i + 2] - f[2];
+      return dr * dr + dg * dg + db * db < lim * lim;
+    };
+    // solo se mira la franja del cuerpo, de los hombros a los tobillos
+    const yA = clamp(Math.floor(hombro[1]), 0, h - 1);
+    const pies = [P('tobilloIzq'), P('tobilloDer')].filter(Boolean).map(p => p[1]);
+    const yB = clamp(Math.ceil(pies.length ? Math.max(...pies) : cadera[1] + escala), 0, h - 1);
+    const visto = new Uint8Array(w * h);
+    const pila = [];
+    let abiertos = 0;
+    for (let y0 = yA; y0 <= yB; y0++) for (let x0 = 0; x0 < w; x0++) {
+      const s = y0 * w + x0;
+      if (visto[s] || !mask[s] || !pareceFondo(s)) continue;
+      const comp = [];
+      visto[s] = 1; pila.push(s);
+      let u0 = INF, u1 = -INF, v0 = INF, v1 = -INF, su = 0, sv = 0, grande = false;
+      while (pila.length) {
+        const p = pila.pop();
+        const x = p % w, y = (p - x) / w;
+        if (comp.length < 0.12 * escala * escala) comp.push(p); else grande = true;
+        u0 = Math.min(u0, x); u1 = Math.max(u1, x); v0 = Math.min(v0, y); v1 = Math.max(v1, y); su += x; sv += y;
+        for (const q of [x > 0 ? p - 1 : -1, x < w - 1 ? p + 1 : -1, y > 0 ? p - w : -1, y < h - 1 ? p + w : -1]) {
+          if (q >= 0 && !visto[q] && mask[q] && pareceFondo(q)) { visto[q] = 1; pila.push(q); }
+        }
+      }
+      if (grande || comp.length < 3) continue;
+      const area = comp.length;
+      const cu = su / area, cv = sv / area;
+      let abrir = false;
+      // entre brazo y tronco, pegado al brazo
+      if (u1 - u0 <= 0.4 * escala) {
+        for (const nom of ['brazoIzq', 'brazoDer']) {
+          const c = cad[nom];
+          if (!c) continue;
+          const au = uEn(c, cv), tu = ejeU(cv);
+          if (au == null || (cu - au) * (cu - tu) >= 0) continue;
+          let dmin = INF;
+          for (const p of comp) { const x = p % w; dmin = Math.min(dmin, distCadena(c, x, (p - x) / w)); if (dmin <= 0.16 * escala) break; }
+          if (dmin <= 0.16 * escala) { abrir = true; break; }
+        }
+      }
+      // entre las dos piernas
+      if (!abrir && cad.piernaIzq && cad.piernaDer && u1 - u0 <= 0.3 * escala) {
+        const a = uEn(cad.piernaIzq, cv), b = uEn(cad.piernaDer, cv);
+        if (a != null && b != null && (cu - a) * (cu - b) < 0) abrir = true;
+      }
+      if (abrir) { for (const p of comp) mask[p] = 0; abiertos += area; }
+    }
+    return abiertos;
+  }
+
+  /** Píxel de una vista → mundo: [A (x en frente/atrás, y en perfiles), z]. */
+  function pixelAMundo(nombre, v, u, w) {
+    const b = v.bbox;
+    const A = nombre === 'frente' || nombre === 'izquierda' ? (u - b.cx) / v.s : (b.cx - u) / v.s;
+    return [A, (b.y1 - w) / v.s];
+  }
+
+  /**
+   * Esqueleto en el mundo. Frente y atrás se promedian (con los lados de atrás
+   * corregidos si la IA los confundió); los perfiles se guardan aparte.
+   */
+  function esqueletoMundo(V, esq) {
+    const porVista = {};
+    for (const n of [...FRONTALES, ...LATERALES]) {
+      const e = esq[n];
+      if (!e || !V[n]) continue;
+      const m = {};
+      for (const [k, p] of Object.entries(e)) {
+        if (!p || !isFinite(p[0]) || !isFinite(p[1])) continue;
+        const c = p[2] ?? 1;
+        if (c < 0.3) continue;
+        m[k] = [...pixelAMundo(n, V[n], p[0], p[1]), c];
+      }
+      porVista[n] = m;
+    }
+    const f = porVista.frente, a = porVista.atras;
+    if (f && a && f.hombroIzq && f.hombroDer && a.hombroIzq && a.hombroDer) {
+      const d = (p, q) => Math.hypot(p[0] - q[0], p[1] - q[1]);
+      if (d(f.hombroIzq, a.hombroDer) + d(f.hombroDer, a.hombroIzq) < d(f.hombroIzq, a.hombroIzq) + d(f.hombroDer, a.hombroDer)) {
+        const c = {};
+        for (const [k, p] of Object.entries(a)) c[k.replace(/Izq$/, '#').replace(/Der$/, 'Izq').replace(/#$/, 'Der')] = p;
+        porVista.atras = c;
+      }
+    }
+    const fr = {};
+    for (const n of FRONTALES) {
+      for (const [k, p] of Object.entries(porVista[n] || {})) {
+        if (!fr[k]) fr[k] = [0, 0, 0];
+        fr[k][0] += p[0] * p[2]; fr[k][1] += p[1] * p[2]; fr[k][2] += p[2];
+      }
+    }
+    for (const p of Object.values(fr)) { p[0] /= p[2]; p[1] /= p[2]; }
+    return { fr, perfiles: { derecha: porVista.derecha, izquierda: porVista.izquierda } };
+  }
+
+  /** Muestrea una cadena de puntos cada `paso`: posición, tangente suavizada, normal y parámetro. */
+  function muestrearCadena(P, paso) {
+    const largos = [];
+    let total = 0;
+    for (let i = 0; i + 1 < P.length; i++) {
+      const l = Math.hypot(P[i + 1][0] - P[i][0], P[i + 1][1] - P[i][1]);
+      largos.push(l); total += l;
+    }
+    const K = Math.max(3, Math.ceil(total / paso) + 1);
+    const A = new Float64Array(K), B = new Float64Array(K), s = new Float64Array(K);
+    const dA = new Float64Array(K), dB = new Float64Array(K);
+    let seg = 0, acum = 0;
+    for (let k = 0; k < K; k++) {
+      const d = (k * total) / (K - 1);
+      while (seg < largos.length - 1 && d > acum + largos[seg]) { acum += largos[seg]; seg++; }
+      const l = largos[seg] || 1e-9;
+      const f = clamp((d - acum) / l, 0, 1);
+      A[k] = P[seg][0] + (P[seg + 1][0] - P[seg][0]) * f;
+      B[k] = P[seg][1] + (P[seg + 1][1] - P[seg][1]) * f;
+      s[k] = seg + f;
+      dA[k] = (P[seg + 1][0] - P[seg][0]) / l; dB[k] = (P[seg + 1][1] - P[seg][1]) / l;
+    }
+    // tangente suavizada (el codo no debe dar un salto en la dirección de los cortes)
+    const ven = Math.max(2, Math.round(0.012 / paso));
+    const TA = new Float64Array(K), TB = new Float64Array(K), NA = new Float64Array(K), NB = new Float64Array(K);
+    for (let k = 0; k < K; k++) {
+      let sa = 0, sb = 0;
+      for (let q = Math.max(0, k - ven); q <= Math.min(K - 1, k + ven); q++) { sa += dA[q]; sb += dB[q]; }
+      const l = Math.hypot(sa, sb) || 1;
+      TA[k] = sa / l; TB[k] = sb / l;
+      NA[k] = -TB[k]; NB[k] = TA[k];
+    }
+    return { K, A, B, s, TA, TB, NA, NB, largo: total, largos };
+  }
+
+  /** Valor del lienzo (máscara) en un punto del mundo. */
+  const enLienzo = (L, M, a, b) => bilineal(M, L.cols, L.rows, (a - L.a0) / L.delta, (L.b1 - b) / L.delta);
+
+  /** Distancia hasta salir de la silueta en la dirección (na, nb); null si no sale antes de dmax, -1 si empieza fuera. */
+  function rayoSalida(L, a, b, na, nb, dmax) {
+    const paso = L.delta * 0.5;
+    let prev = enLienzo(L, L.M, a, b);
+    if (prev < 0.5) return -1;
+    for (let d = paso; d <= dmax; d += paso) {
+      const v = enLienzo(L, L.M, a + na * d, b + nb * d);
+      if (v < 0.5) return d - paso + paso * (prev - 0.5) / ((prev - v) || 1e-9);
+      prev = v;
+    }
+    return null;
+  }
+
+  function colorEn(img, u, v) {
+    const { w, h, data } = img;
+    const fx = clamp(u - 0.5, 0, w - 1.001), fy = clamp(v - 0.5, 0, h - 1.001);
+    const x0 = Math.floor(fx), y0 = Math.floor(fy), tx = fx - x0, ty = fy - y0;
+    const i00 = (y0 * w + x0) * 4, i10 = i00 + 4, i01 = i00 + w * 4, i11 = i01 + 4;
+    const out = [0, 0, 0];
+    for (let c = 0; c < 3; c++) {
+      out[c] = (data[i00 + c] * (1 - tx) + data[i10 + c] * tx) * (1 - ty) + (data[i01 + c] * (1 - tx) + data[i11 + c] * tx) * ty;
+    }
+    return out;
+  }
+
+  /** Fuerza del borde de color en el punto (a,b) a través de la dirección (na,nb), promediada en las vistas dadas. */
+  function bordeImagen(V, nombres, a, b, na, nb) {
+    let total = 0, n = 0;
+    for (const nom of nombres) {
+      const v = V[nom];
+      if (!v) continue;
+      const [u0, w0] = v.mapa(a, b);
+      const [u1, w1] = v.mapa(a + na * 1e-3, b + nb * 1e-3);
+      let du = u1 - u0, dw = w1 - w0;
+      const l = Math.hypot(du, dw) || 1;
+      du = (du / l) * 1.3; dw = (dw / l) * 1.3;
+      n++;
+      // solo bordes interiores: el contorno contra el fondo ya lo da la silueta
+      const fuera = (u, w) => {
+        const x = Math.floor(u), y = Math.floor(w);
+        return x < 0 || y < 0 || x >= v.img.w || y >= v.img.h || !v.mask[y * v.img.w + x];
+      };
+      if (fuera(u0 + 2 * du, w0 + 2 * dw) || fuera(u0 - 2 * du, w0 - 2 * dw)) continue;
+      const c1 = colorEn(v.img, u0 + du, w0 + dw), c0 = colorEn(v.img, u0 - du, w0 - dw);
+      total += Math.hypot(c1[0] - c0[0], c1[1] - c0[1], c1[2] - c0[2]);
+    }
+    return n ? total / n : 0;
+  }
+
+  /**
+   * Costura por programación dinámica a lo largo de una extremidad. Para cada
+   * muestra elige la distancia desde el hueso que mejor equilibra el ancho
+   * esperado (previo ± sigma), los bordes de la imagen y la continuidad.
+   * fijo[k]: distancia ya conocida (contorno de la silueta) o null; [dmin, dmax]:
+   * rango de búsqueda. evalBorde(k, d): fuerza del borde a distancia d;
+   * dentro(k, d): ¿sigue dentro del objeto?
+   */
+  function costuraDP(K, fijo, previo, sigma, evalBorde, dentro, paso, dmin, dmax, WE = 1.2) {
+    const d = new Float64Array(K);
+    for (let k = 0; k < K; k++) d[k] = fijo[k] != null ? fijo[k] : previo[k];
+    let k = 0;
+    while (k < K) {
+      if (fijo[k] != null) { k++; continue; }
+      let fin = k;
+      while (fin + 1 < K && fijo[fin + 1] == null) fin++;
+      const n = fin - k + 1;
+      let jlo = Infinity, jhi = 0;
+      for (let q = k; q <= fin; q++) {
+        jlo = Math.min(jlo, Math.floor(dmin[q] / paso));
+        jhi = Math.max(jhi, Math.ceil(dmax[q] / paso));
+      }
+      jlo = Math.max(1, jlo); jhi = Math.max(jlo + 1, jhi);
+      const C = jhi - jlo + 1;
+      const E = new Float64Array(n * C);
+      const maximos = [];
+      for (let q = 0; q < n; q++) {
+        let m = 0;
+        for (let c = 0; c < C; c++) {
+          const dist = (jlo + c) * paso;
+          const e = dentro(k + q, dist) ? evalBorde(k + q, dist) : -1;
+          E[q * C + c] = e;
+          if (e > m) m = e;
+        }
+        maximos.push(m);
+      }
+      const ord = maximos.slice().sort((p, q) => p - q);
+      const Eref = Math.max(15, ord[Math.floor(ord.length * 0.75)] || 0);
+      const WS = 0.08, SALTO = 3;
+      const coste = new Float64Array(n * C), desde = new Int32Array(n * C);
+      const unario = (q, c) => {
+        const e = E[q * C + c];
+        if (e < 0) return 1e6; // fuera del objeto
+        const dist = (jlo + c) * paso;
+        if (dist > dmax[k + q] || dist < dmin[k + q]) return 1e6;
+        const z = (dist - previo[k + q]) / sigma[k + q];
+        return z * z + WE * (1 - Math.min(1, e / Eref));
+      };
+      const ant = k > 0 && fijo[k - 1] != null ? fijo[k - 1] / paso : null;
+      const sig = fin + 1 < K && fijo[fin + 1] != null ? fijo[fin + 1] / paso : null;
+      for (let c = 0; c < C; c++) {
+        coste[c] = unario(0, c) + (ant != null ? WS * Math.min(100, (jlo + c - ant) ** 2) : 0);
+      }
+      for (let q = 1; q < n; q++) {
+        for (let c = 0; c < C; c++) {
+          let mejor = Infinity, de = c;
+          for (let dc = -SALTO; dc <= SALTO; dc++) {
+            const p = c + dc;
+            if (p < 0 || p >= C) continue;
+            const v = coste[(q - 1) * C + p] + WS * dc * dc;
+            if (v < mejor) { mejor = v; de = p; }
+          }
+          coste[q * C + c] = mejor + unario(q, c);
+          desde[q * C + c] = de;
+        }
+      }
+      let mejor = Infinity, c = 0;
+      for (let cc = 0; cc < C; cc++) {
+        const v = coste[(n - 1) * C + cc] + (sig != null ? WS * Math.min(100, (jlo + cc - sig) ** 2) : 0);
+        if (v < mejor) { mejor = v; c = cc; }
+      }
+      for (let q = n - 1; q >= 0; q--) {
+        d[k + q] = (jlo + c) * paso;
+        if (q > 0) c = desde[q * C + c];
+      }
+      k = fin + 1;
+    }
+    return d;
+  }
+
+  function suavizar1D(v, sigma) {
+    const K = v.length, r = Math.ceil(sigma * 2.5), out = new Float64Array(K);
+    for (let k = 0; k < K; k++) {
+      let s = 0, w = 0;
+      for (let q = Math.max(0, k - r); q <= Math.min(K - 1, k + r); q++) {
+        const p = Math.exp(-((q - k) ** 2) / (2 * sigma * sigma));
+        s += v[q] * p; w += p;
+      }
+      out[k] = s / w;
+    }
+    return out;
+  }
+
+  /** Interpola una tabla de valores por articulación en el parámetro s (índice de segmento + fracción). */
+  function porParametro(tabla, s) {
+    const i = Math.min(tabla.length - 2, Math.floor(s));
+    const f = clamp(s - i, 0, 1);
+    return tabla[i] + (tabla[i + 1] - tabla[i]) * f;
+  }
+
+  /**
+   * Bordes de una extremidad en un lienzo: a cada lado del hueso, la silueta
+   * (si la extremidad está suelta) o la costura (si toca otra parte).
+   */
+  function bordesExtremidad(L, mues, radio, vistasBorde, V, anchoPrevio, op = {}) {
+    const { K, A, B, NA, NB } = mues;
+    const limite = op.limite ?? 1.7, sigmaRel = op.sigmaRel ?? 0.3, dmaxRel = op.dmaxRel ?? 2.2, dmaxPrevio = op.dmaxPrevio ?? 2;
+    const pos = new Array(K), neg = new Array(K), valida = new Uint8Array(K);
+    for (let k = 0; k < K; k++) {
+      const dmax = 3 * radio[k];
+      const p = rayoSalida(L, A[k], B[k], NA[k], NB[k], dmax);
+      const n = rayoSalida(L, A[k], B[k], -NA[k], -NB[k], dmax);
+      valida[k] = p !== -1 && n !== -1 ? 1 : 0;
+      // una salida mucho más lejos que el ancho típico no es el borde de la extremidad
+      // (es el otro lado del tronco): ahí hay que buscar la costura
+      pos[k] = p !== -1 && p !== null && p <= limite * radio[k] ? p : null;
+      neg[k] = n !== -1 && n !== null && n <= limite * radio[k] ? n : null;
+    }
+    if (op.soloSalidas) return { pos, neg, valida };
+    const lado = (fijoEste, fijoOtro, signo) => {
+      const previo = new Float64Array(K), sigma = new Float64Array(K), dmin = new Float64Array(K), dmax = new Float64Array(K);
+      for (let k = 0; k < K; k++) {
+        const W0 = anchoPrevio ? anchoPrevio[k] : 2 * radio[k];
+        const eo = fijoOtro[k];
+        if (eo != null) {
+          const ancho = 0.65 * W0 + 0.35 * 2 * eo;
+          previo[k] = Math.max(0.3 * radio[k], ancho - eo);
+          sigma[k] = sigmaRel * ancho;
+        } else {
+          previo[k] = W0 / 2;
+          sigma[k] = sigmaRel * W0 / 2;
+        }
+        dmin[k] = 0.3 * previo[k];
+        dmax[k] = Math.max(dmin[k] + 2 * L.delta, Math.min(dmaxPrevio * previo[k] + 2 * L.delta, dmaxRel * radio[k]));
+      }
+      return costuraDP(K, fijoEste.map((v, k) => (valida[k] ? v : previo[k])), previo, sigma,
+        (k, d) => bordeImagen(V, vistasBorde, A[k] + signo * NA[k] * d, B[k] + signo * NB[k] * d, NA[k], NB[k]),
+        (k, d) => enLienzo(L, L.M, A[k] + signo * NA[k] * d, B[k] + signo * NB[k] * d) >= 0.5,
+        L.delta, dmin, dmax, op.pesoBorde ?? 1.2);
+    };
+    const dPos = lado(pos, neg, 1), dNeg = lado(neg, pos, -1);
+    return { hi: suavizar1D(dPos, 2), lo: suavizar1D(dNeg.map(v => -v), 2), pos, neg, valida };
+  }
+
+  /**
+   * Prepara la figura humana: tubos de los brazos, máscaras del tronco (sin
+   * brazos y con las piernas separadas) y el campo φ de los brazos.
+   */
+  function prepararCuerpo(V, LF, LS, filasS, esq, delta, h) {
+    const { fr, perfiles } = esqueletoMundo(V, esq);
+    const info = { brazos: {}, piernas: null, avisos: [] };
+    if (!fr.hombroIzq || !fr.hombroDer) { info.avisos.push('El esqueleto no tiene los dos hombros: se usa la forma normal.'); return { info }; }
+    const anchoHombros = Math.hypot(fr.hombroIzq[0] - fr.hombroDer[0], fr.hombroIzq[1] - fr.hombroDer[1]);
+    if (anchoHombros < 6 * delta) return { info };
+    const MF = Float32Array.from(LF.M);
+    const MS = LS ? Float32Array.from(LS.M) : null;
+    const caderas = fr.caderaIzq && fr.caderaDer;
+    const centro = caderas
+      ? [(fr.hombroIzq[0] + fr.hombroDer[0] + fr.caderaIzq[0] + fr.caderaDer[0]) / 4, (fr.hombroIzq[1] + fr.hombroDer[1] + fr.caderaIzq[1] + fr.caderaDer[1]) / 4]
+      : [(fr.hombroIzq[0] + fr.hombroDer[0]) / 2, (fr.hombroIzq[1] + fr.hombroDer[1]) / 2 - anchoHombros];
+    const margen = Math.max(3.5 * h, 3 * delta);
+    const tubos = [];
+
+    const estampar = (L, M, mues, k, desde, hasta, extraT0, extraT1, valor, mapa) => {
+      const pasoU = L.delta * 0.5;
+      for (let t = extraT0; t <= extraT1 + 1e-12; t += pasoU) {
+        for (let u = desde; u <= hasta + 1e-12; u += pasoU) {
+          const a = mues.A[k] + mues.NA[k] * u + mues.TA[k] * t, b = mues.B[k] + mues.NB[k] * u + mues.TB[k] * t;
+          const i = Math.floor((a - L.a0) / L.delta), j = Math.floor((L.b1 - b) / L.delta);
+          if (i < 0 || j < 0 || i >= L.cols || j >= L.rows) continue;
+          if (M) M[j * L.cols + i] = valor;
+          if (mapa && !mapa[j * L.cols + i]) mapa[j * L.cols + i] = k + 1;
+        }
+      }
+    };
+
+    for (const nombre of ['brazoIzq', 'brazoDer']) {
+      const cad = CADENAS[nombre];
+      const P = cad.slice(0, 3).map(k => fr[k]);
+      if (P.some(p => !p)) { info.brazos[nombre] = { usado: false, motivo: 'faltan articulaciones' }; continue; }
+      const mano = fr[cad[3]] || [P[2][0] + 0.75 * (P[2][0] - P[1][0]), P[2][1] + 0.75 * (P[2][1] - P[1][1])];
+      // la punta de la mano llega hasta donde acaba la silueta (máx. +50 %)
+      const largoMano = Math.hypot(mano[0] - P[2][0], mano[1] - P[2][1]) || delta;
+      const ua = (mano[0] - P[2][0]) / largoMano, ub = (mano[1] - P[2][1]) / largoMano;
+      let extra = 0;
+      while (extra < 0.5 * largoMano && enLienzo(LF, LF.M, mano[0] + ua * (extra + delta), mano[1] + ub * (extra + delta)) >= 0.5) extra += delta;
+      const pts = [P[0], P[1], P[2], [mano[0] + ua * extra, mano[1] + ub * extra]];
+      const mues = muestrearCadena(pts, delta);
+      const { K } = mues;
+      let radio = Array.from(mues.s, s => porParametro(RADIO_TIPICO.brazo, s) * anchoHombros);
+      // calibra el ancho típico con los tramos donde el brazo está suelto por los
+      // dos lados (y el hueso más o menos centrado): personajes de brazos gruesos o finos
+      const libre = bordesExtremidad(LF, mues, radio, FRONTALES, V, null, { limite: 2.4, soloSalidas: true });
+      const libres = [];
+      for (let k = 0; k < K; k++) {
+        const p = libre.pos[k], q = libre.neg[k];
+        if (p != null && q != null && Math.abs(p - q) < 0.6 * (p + q)) libres.push((p + q) / 2 / radio[k]);
+      }
+      let rho = 1;
+      if (libres.length > Math.max(15, 0.15 * K)) {
+        libres.sort((p, q) => p - q);
+        rho = clamp(libres[libres.length >> 1], 0.6, 1.8);
+        radio = radio.map(r => r * rho);
+      }
+      const pre = bordesExtremidad(LF, mues, radio, FRONTALES, V, null);
+      const { lo, hi, pos, neg, valida } = pre;
+      // tramo útil: muestras dentro de la silueta
+      let k0 = 0, k1 = K - 1;
+      while (k0 < K && !valida[k0]) k0++;
+      while (k1 > k0 && !valida[k1]) k1--;
+      let nValidas = 0, raras = 0;
+      for (let k = k0; k <= k1; k++) {
+        if (valida[k]) nValidas++;
+        // el lado exterior debería ser un borde de silueta cercano; si no, puede ser una capa o manga ancha
+        if (pos[k] == null && neg[k] == null) raras++;
+      }
+      if (k1 - k0 < 20 || nValidas < 0.7 * (k1 - k0 + 1) || raras > 0.6 * (k1 - k0 + 1)) {
+        info.brazos[nombre] = { usado: false, motivo: 'el brazo no se distingue en la silueta' };
+        continue;
+      }
+      // recorta al tramo útil
+      const corta = arr => arr.slice(k0, k1 + 1);
+      const m = {};
+      for (const key of ['A', 'B', 's', 'TA', 'TB', 'NA', 'NB']) m[key] = corta(mues[key]);
+      m.K = k1 - k0 + 1;
+      const LO = corta(lo), HI = corta(hi), POS = corta(pos), NEG = corta(neg);
+      radio = corta(radio);
+      const Kt = m.K;
+      // lado interior (hacia el centro del cuerpo)
+      let interior = 0;
+      for (let k = 0; k < Kt; k++) interior += Math.sign(m.NA[k] * (centro[0] - m.A[k]) + m.NB[k] * (centro[1] - m.B[k]));
+      const ladoInt = interior >= 0 ? POS : NEG;
+      // axila: primer punto donde aparece hueco entre brazo y cuerpo
+      let kAx = -1;
+      for (let k = 0; k + 3 < Kt && m.s[k] < 0.85; k++) {
+        if (ladoInt[k] != null && ladoInt[k + 1] != null && ladoInt[k + 2] != null && ladoInt[k + 3] != null) { kAx = k; break; }
+      }
+      // la axila anatómica está hacia un cuarto del brazo; un hueco más abajo (la cintura)
+      // no la mueve, pero si el brazo se separa antes (brazos en A) se usa ese punto
+      let k25 = 0;
+      while (k25 < Kt - 1 && m.s[k25] < 0.25) k25++;
+      const pegado = kAx < 0 || kAx > k25;
+      if (kAx < 0 || kAx > k25) kAx = k25;
+      let conCostura = 0;
+      for (let k = kAx; k < Kt; k++) if (POS[k] == null || NEG[k] == null) conCostura++;
+
+      const c = new Float64Array(Kt), a = new Float64Array(Kt);
+      for (let k = 0; k < Kt; k++) {
+        c[k] = (LO[k] + HI[k]) / 2;
+        a[k] = clamp((HI[k] - LO[k]) / 2, delta, 2 * radio[k]);
+      }
+
+      // --- profundidad: perfil del brazo (si se ve de lado) o sección redonda ---
+      const yc = new Float64Array(Kt), b = new Float64Array(Kt);
+      let fuenteProf = 'redonda';
+      const perfilBrazo = LS ? brazoDePerfil(nombre, perfiles, V, LS, m, a, delta) : null;
+      for (let k = 0; k < Kt; k++) {
+        let y0, y1;
+        if (perfilBrazo && perfilBrazo.ok[k]) {
+          y0 = perfilBrazo.y0[k]; y1 = perfilBrazo.y1[k];
+        } else {
+          let ycen = 0;
+          if (perfilBrazo && perfilBrazo.yHueso) ycen = perfilBrazo.yHueso(m.s[k]);
+          else if (LS) {
+            const j = clamp(Math.floor((LS.b1 - m.B[k]) / delta), 0, LS.rows - 1);
+            const iv = filasS[j];
+            const t = iv && iv.length ? masCercano(iv, 0) : null;
+            if (t) ycen = t[0];
+          }
+          y0 = ycen - a[k]; y1 = ycen + a[k];
+        }
+        if (LS) {
+          // dentro de la silueta lateral a esa altura
+          const j = clamp(Math.floor((LS.b1 - m.B[k]) / delta), 0, LS.rows - 1);
+          const iv = filasS[j];
+          const t = iv && iv.length ? masCercano(iv, (y0 + y1) / 2) : null;
+          if (t) { y0 = Math.max(y0, t[0] - t[1]); y1 = Math.min(y1, t[0] + t[1]); }
+        }
+        if (y1 - y0 < 2 * delta) { const mm = (y0 + y1) / 2; y0 = mm - delta; y1 = mm + delta; }
+        yc[k] = (y0 + y1) / 2;
+        // sección anatómica: donde el brazo se superpone al tronco de perfil, los bordes
+        // pueden ser del tronco; el brazo (no la mano) es casi redondo
+        const [rMin, rMax] = bandaSeccion(m.s[k]);
+        b[k] = clamp((y1 - y0) / 2, rMin * a[k], rMax * a[k]);
+      }
+      // sobre la axila el brazo se funde con el tronco también de perfil: sus bordes no son
+      // fiables; del hombro a la axila se pasa de una sección redonda centrada en el hueso
+      // del perfil (o en el tronco) a la medida de la foto
+      if (kAx > 0) {
+        for (let k = 0; k < kAx; k++) {
+          const t = k / kAx, w = t * t * (3 - 2 * t);
+          let yh = yc[k];
+          if (perfilBrazo && perfilBrazo.yHueso) yh = perfilBrazo.yHueso(m.s[k]);
+          yc[k] = (1 - w) * yh + w * yc[k];
+          b[k] = (1 - w) * a[k] + w * b[k];
+        }
+      }
+      if (perfilBrazo) {
+        let n = 0;
+        for (let k = 0; k < Kt; k++) if (perfilBrazo.ok[k]) n++;
+        if (n > Kt * 0.5) fuenteProf = 'perfil';
+        if (perfilBrazo.quitar && MS) perfilBrazo.quitar(MS, m.s[kAx]);
+      }
+
+      // --- el tronco pierde el brazo desde la axila; mapa para consultar el tubo ---
+      const interiorPos = ladoInt === POS;
+      let pasoMedio = 0;
+      for (let k = 1; k < Kt; k++) pasoMedio += Math.hypot(m.A[k] - m.A[k - 1], m.B[k] - m.B[k - 1]);
+      pasoMedio /= Math.max(1, Kt - 1);
+      const nTrans = Math.min(kAx, Math.round(1.2 * 2 * a[kAx] / Math.max(pasoMedio, 1e-9)));
+      const mapa = new Int32Array(LF.cols * LF.rows);
+      for (let k = 0; k < Kt; k++) {
+        const t0 = k === 0 ? -(a[k] + margen) : -delta;
+        const t1 = k === Kt - 1 ? a[k] + margen : delta;
+        estampar(LF, null, m, k, LO[k] - margen, HI[k] + margen, t0, t1, 0, mapa);
+        if (k >= kAx) {
+          const padLo = NEG[k] != null ? 1.5 * delta : 0, padHi = POS[k] != null ? 1.5 * delta : 0;
+          estampar(LF, MF, m, k, LO[k] - padLo, HI[k] + padHi, -0.5 * delta, k === Kt - 1 ? a[k] + 2 * delta : 0.5 * delta, 0, null);
+        } else if (k >= kAx - nTrans) {
+          // transición sobre la axila: el tronco suelta el brazo poco a poco, desde fuera hacia dentro,
+          // para que su anchura no dé un escalón (el hombro real es continuo)
+          const f = (k - (kAx - nTrans) + 1) / (nTrans + 1);
+          const ancho = f * (HI[k] - LO[k]);
+          if (interiorPos) estampar(LF, MF, m, k, LO[k] - (NEG[k] != null ? 1.5 * delta : 0), LO[k] + ancho, -0.5 * delta, 0.5 * delta, 0, null);
+          else estampar(LF, MF, m, k, HI[k] - ancho, HI[k] + (POS[k] != null ? 1.5 * delta : 0), -0.5 * delta, 0.5 * delta, 0, null);
+        }
+      }
+      tubos.push({ nombre, K: Kt, A: m.A, B: m.B, TA: m.TA, TB: m.TB, NA: m.NA, NB: m.NB, c, a, yc, b, mapa });
+      let anchoMedio = 0;
+      for (let k = 0; k < Kt; k++) anchoMedio += 2 * a[k];
+      info.brazos[nombre] = {
+        usado: true, pegadoAlCuerpo: pegado, tramoConCostura: conCostura / Math.max(1, Kt - kAx),
+        anchoMedio: anchoMedio / Kt, profundidad: fuenteProf,
+      };
+    }
+
+    info.piernas = separarPiernas(fr, LF, MF, V, anchoHombros, delta);
+
+    const cols = LF.cols;
+    function phi(x, y, z) {
+      let mejor = INF;
+      const i = Math.floor((x - LF.a0) / delta), j = Math.floor((LF.b1 - z) / delta);
+      if (i < 0 || j < 0 || i >= cols || j >= LF.rows) return mejor;
+      for (const t of tubos) {
+        const k0 = t.mapa[j * cols + i] - 1;
+        if (k0 < 0) continue;
+        let k = k0, md = INF;
+        for (let q = Math.max(0, k0 - 8); q <= Math.min(t.K - 1, k0 + 8); q++) {
+          const d = (x - t.A[q]) ** 2 + (z - t.B[q]) ** 2;
+          if (d < md) { md = d; k = q; }
+        }
+        const dx = x - t.A[k], dz = z - t.B[k];
+        const ax = dx * t.TA[k] + dz * t.TB[k];
+        const u = dx * t.NA[k] + dz * t.NB[k];
+        const a = t.a[k], b = t.b[k];
+        const pu = Math.abs(u - t.c[k]) / a, py = Math.abs(y - t.yc[k]) / b;
+        const fuera = k === 0 && ax < 0 ? -ax : k === t.K - 1 && ax > 0 ? ax : 0;
+        let f;
+        if (fuera > 0) {
+          // extremos redondeados: la punta de la mano entera; en el hombro, corto,
+          // porque sobre la articulación el hombro ya lo forma el tronco
+          const pe = k === 0 && ax < 0 ? fuera / (0.45 * a) : fuera / a;
+          f = (Math.sqrt(pu * pu + py * py + pe * pe) - 1) * Math.min(a, b);
+        } else f = phiSuperelipse(pu, py, a, b, 2);
+        if (f < mejor) mejor = f;
+      }
+      return mejor;
+    }
+    return { MF, MS, phi: tubos.length ? phi : null, info };
+  }
+
+  /**
+   * Proporción profundidad / ancho admisible en cada punto del brazo
+   * (s: 0 hombro, 1 codo, 2 muñeca, 3 punta de la mano). El brazo es casi
+   * redondo; el antebrazo depende de cómo mire la palma; la mano es plana.
+   */
+  function bandaSeccion(s) {
+    const tramo = (s0, s1, A, B) => { const t = clamp((s - s0) / (s1 - s0), 0, 1); return [A[0] + t * (B[0] - A[0]), A[1] + t * (B[1] - A[1])]; };
+    if (s < 1.2) return tramo(0.8, 1.2, [0.85, 1.2], [0.6, 1.7]);
+    return tramo(1.8, 2.2, [0.6, 1.7], [0.2, 5]);
+  }
+
+  /**
+   * El brazo visto de perfil: con el esqueleto del perfil, busca su borde
+   * delantero y trasero (silueta o costura con el tronco) y da su profundidad.
+   */
+  function brazoDePerfil(nombre, perfiles, V, LS, mf, aF, delta) {
+    const propio = nombre === 'brazoDer' ? 'derecha' : 'izquierda';
+    const vista = perfiles[propio] ? propio : perfiles[propio === 'derecha' ? 'izquierda' : 'derecha'] ? (propio === 'derecha' ? 'izquierda' : 'derecha') : null;
+    if (!vista || !V[vista]) return null;
+    const e = perfiles[vista];
+    // de perfil la IA a veces confunde los lados: se toma la cadena más visible
+    const cadena = lado => ['hombro', 'codo', 'muneca'].map(k => e[k + lado]);
+    const vis = c => (c.every(Boolean) ? c.reduce((s, p) => s + p[2], 0) : -1);
+    const cI = cadena('Izq'), cD = cadena('Der');
+    const elegida = vis(cI) >= vis(cD) ? cI : cD;
+    if (vis(elegida) < 0) return null;
+    const ladoM = elegida === cI ? 'Izq' : 'Der';
+    const manoP = e['mano' + ladoM];
+    const pts = elegida.map(p => [p[0], p[1]]);
+    pts.push(manoP ? [manoP[0], manoP[1]] : [pts[2][0] + 0.75 * (pts[2][0] - pts[1][0]), pts[2][1] + 0.75 * (pts[2][1] - pts[1][1])]);
+    const yHueso = s => porParametro(pts.map(p => p[0]), clamp(s, 0, 3));
+    // solo si el brazo va sobre todo en vertical (de lado se ve a lo largo)
+    const vertical = [0, 1, 2].map(i => {
+      const dz = Math.abs(pts[i + 1][1] - pts[i][1]), l = Math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1]);
+      return l > 0 && dz >= 0.8 * l;
+    });
+    const muesP = muestrearCadena(pts, delta);
+    // ancho previo de perfil = ancho de frente en el mismo punto del brazo (sección redonda)
+    const anchoEn = s => {
+      let k = 0;
+      while (k + 1 < mf.K && mf.s[k + 1] <= s) k++;
+      return 2 * aF[k];
+    };
+    const W0 = Array.from(muesP.s, anchoEn);
+    const radio = W0.map(w => w / 2);
+    // la sección redonda es solo una guía: de perfil mandan los bordes de la foto
+    const r = bordesExtremidad(LS, muesP, radio, [vista], V, W0, { limite: 1.5, sigmaRel: 1, dmaxRel: 3.5, dmaxPrevio: 3.5, pesoBorde: 2.5 });
+    const ok = new Uint8Array(mf.K), y0 = new Float64Array(mf.K), y1 = new Float64Array(mf.K);
+    let q = 0;
+    for (let k = 0; k < mf.K; k++) {
+      const s = mf.s[k];
+      while (q + 1 < muesP.K && muesP.s[q + 1] <= s) q++;
+      const seg = Math.min(2, Math.floor(s));
+      if (!vertical[seg] || !r.valida[q]) continue;
+      const ya = muesP.A[q] + muesP.NA[q] * r.lo[q], yb = muesP.A[q] + muesP.NA[q] * r.hi[q];
+      y0[k] = Math.min(ya, yb); y1[k] = Math.max(ya, yb); ok[k] = 1;
+    }
+    // donde el brazo asoma por delante o por detrás del tronco, ese trozo no es tronco
+    const quitar = (MS, sAx) => {
+      for (let k = 0; k < muesP.K; k++) {
+        if (muesP.s[k] < sAx || !r.valida[k] || (r.pos[k] == null && r.neg[k] == null)) continue;
+        const seg = Math.min(2, Math.floor(muesP.s[k]));
+        if (!vertical[seg]) continue;
+        const pasoU = delta * 0.5;
+        const ini = r.lo[k] - (r.neg[k] != null ? 1.5 * delta : 0), fin = r.hi[k] + (r.pos[k] != null ? 1.5 * delta : 0);
+        for (let u = ini; u <= fin; u += pasoU) {
+          for (const t of [-0.5 * delta, 0, 0.5 * delta]) {
+            const a = muesP.A[k] + muesP.NA[k] * u + muesP.TA[k] * t, b = muesP.B[k] + muesP.NB[k] * u + muesP.TB[k] * t;
+            const i = Math.floor((a - LS.a0) / delta), j = Math.floor((LS.b1 - b) / delta);
+            if (i >= 0 && j >= 0 && i < LS.cols && j < LS.rows) MS[j * LS.cols + i] = 0;
+          }
+        }
+      }
+    };
+    return { ok, y0, y1, yHueso, quitar };
+  }
+
+  /**
+   * Piernas juntas: corta el tronco por la costura entre las dos piernas (de la
+   * entrepierna hacia abajo), buscada en los bordes de la imagen.
+   */
+  function separarPiernas(fr, LF, MF, V, anchoHombros, delta) {
+    const I = CADENAS.piernaIzq.map(k => fr[k]), D = CADENAS.piernaDer.map(k => fr[k]);
+    if (I.some(p => !p) || D.some(p => !p)) return { usado: false, motivo: 'faltan articulaciones' };
+    // de pie: cadera sobre rodilla sobre tobillo
+    for (const c of [I, D]) if (!(c[0][1] > c[1][1] && c[1][1] > c[2][1])) return { usado: false, motivo: 'piernas no verticales' };
+    const xEn = (c, z) => {
+      if (z >= c[0][1]) return c[0][0];
+      if (z >= c[1][1]) return c[1][0] + (c[0][0] - c[1][0]) * (z - c[1][1]) / (c[0][1] - c[1][1]);
+      if (z >= c[2][1]) return c[2][0] + (c[1][0] - c[2][0]) * (z - c[2][1]) / (c[1][1] - c[2][1]);
+      return c[2][0];
+    };
+    const rEn = (c, z) => {
+      const s = z >= c[1][1] ? 1 - (z - c[1][1]) / (c[0][1] - c[1][1]) : 1 + (c[1][1] - z) / (c[1][1] - c[2][1]);
+      return porParametro(RADIO_TIPICO.pierna, clamp(s, 0, 2)) * anchoHombros;
+    };
+    const fem = (Math.hypot(I[0][0] - I[1][0], I[0][1] - I[1][1]) + Math.hypot(D[0][0] - D[1][0], D[0][1] - D[1][1])) / 2;
+    const zEntre = Math.min(I[0][1], D[0][1]) - 0.22 * fem;
+    const L = { ...LF, M: MF };
+    const filas = [];
+    for (let j = 0; j < LF.rows; j++) {
+      const z = LF.b1 - (j + 0.5) * delta;
+      if (z > zEntre) continue;
+      const xi = xEn(I, z), xd = xEn(D, z);
+      if (xi - xd < 4 * delta) continue;
+      const iv = intervalosFila(L, j);
+      let cual = -1;
+      for (let k = 0; k < iv.length; k += 2) if (iv[k] <= xd && iv[k + 1] >= xi) { cual = k; break; }
+      if (cual < 0) continue; // ya hay hueco entre las piernas
+      const ri = rEn(I, z), rd = rEn(D, z);
+      const ancho = iv[cual + 1] - iv[cual];
+      if (ancho > 1.6 * (xi - xd + ri + rd)) continue; // falda, abrigo: no son dos piernas
+      // mitad: punto medio entre huesos; mitad: bordes interiores según el ancho típico de cada pierna
+      const previo = 0.25 * (xi + xd) + 0.25 * ((iv[cual + 1] - 2 * ri) + (iv[cual] + 2 * rd));
+      filas.push({ j, z, lo: xd + 0.3 * rd, hi: xi - 0.3 * ri, previo, sigma: 0.25 * (xi - xd) });
+    }
+    if (!filas.length) return { usado: true, filasCortadas: 0 };
+    // programación dinámica a lo largo de las filas (por tramos consecutivos)
+    let cortadas = 0, i = 0;
+    while (i < filas.length) {
+      let f = i;
+      while (f + 1 < filas.length && filas[f + 1].j === filas[f].j + 1) f++;
+      const tramo = filas.slice(i, f + 1);
+      const base = Math.min(...tramo.map(t => t.lo));
+      const fijo = tramo.map(() => null);
+      const previo = tramo.map(t => t.previo - base);
+      const sigma = tramo.map(t => t.sigma);
+      const dmin = tramo.map(t => t.lo - base);
+      const dmax = tramo.map(t => t.hi - base);
+      const d = costuraDP(tramo.length, fijo, previo, sigma,
+        (k, dd) => bordeImagen(V, FRONTALES, base + dd, tramo[k].z, 1, 0),
+        (k, dd) => base + dd >= tramo[k].lo && base + dd <= tramo[k].hi && enLienzo(LF, MF, base + dd, tramo[k].z) >= 0.5,
+        delta, dmin, dmax);
+      for (let k = 0; k < tramo.length; k++) {
+        const x = base + d[k];
+        const col = Math.floor((x - LF.a0) / delta);
+        if (col >= 0 && col < LF.cols) { MF[tramo[k].j * LF.cols + col] = 0; cortadas++; }
+      }
+      i = f + 1;
+    }
+    return { usado: true, filasCortadas: cortadas, entrepierna: zEntre };
+  }
+
   /**
    * Construye el campo φ(x,y,z) (negativo dentro) a partir de las vistas medidas.
    */
@@ -663,9 +1446,17 @@ function Nucleo3D() {
     LF.sd = distanciaFirmada(LF.M, LF.cols, LF.rows, delta);
     if (LS) LS.sd = distanciaFirmada(LS.M, LS.cols, LS.rows, delta);
     if (LT) LT.sd = distanciaFirmada(LT.M, LT.cols, LT.rows, delta);
-    const filasF = [], filasS = [];
-    for (let j = 0; j < LF.rows; j++) filasF.push(intervalosFila(LF, j));
+    const filasS = [];
     if (LS) for (let j = 0; j < LS.rows; j++) filasS.push(intervalosFila(LS, j));
+    // Figura humana: el tronco sin los brazos (que van como tubos) y con las piernas separadas
+    const cuerpo = op.esqueleto ? prepararCuerpo(V, LF, LS, filasS, op.esqueleto, delta, geo.h) : null;
+    const LFc = cuerpo && cuerpo.MF ? { ...LF, M: cuerpo.MF } : LF;
+    const LSc = cuerpo && cuerpo.MS ? { ...LS, M: cuerpo.MS } : LS;
+    const filasF = [], filasSc = [];
+    for (let j = 0; j < LF.rows; j++) filasF.push(intervalosFila(LFc, j));
+    if (LS) for (let j = 0; j < LS.rows; j++) filasSc.push(LSc === LS ? filasS[j] : intervalosFila(LSc, j));
+    const sdTronco = LFc === LF ? LF.sd : distanciaFirmada(LFc.M, LF.cols, LF.rows, delta);
+    const phiBrazos = cuerpo && cuerpo.phi;
     const colsT = LT ? new Array(LT.cols) : null;
     const colTop = i => colsT[i] || (colsT[i] = intervalosColumna(LT, i));
 
@@ -681,12 +1472,12 @@ function Nucleo3D() {
     function phiFila(j, x, y) {
       const zj = LF.b1 - (j + 0.5) * delta;
       const iv = filasF[j];
-      if (!iv || !iv.length) return sdF(x, zj);
+      if (!iv || !iv.length) return bilinealBorde(sdTronco, LF.cols, LF.rows, (x - LF.a0) / delta, j + 0.5);
       const f = masCercano(iv, x);
       const pf = Math.abs(x - f[0]) / f[1];
       let s;
       if (LS) {
-        const ivs = filasS[j];
+        const ivs = filasSc[j];
         if (!ivs || !ivs.length) return sdS(y, zj);
         s = masCercano(ivs, y);
         // Pieza secundaria (brazo, aleta, asa): desde el perfil suele quedar tapada
@@ -726,7 +1517,8 @@ function Nucleo3D() {
       let t = jf - j0;
       if (j0 < 0) { j0 = 0; t = 0; }
       if (j0 >= LF.rows - 1) { j0 = LF.rows - 2; t = 1; }
-      const v = phiFila(j0, x, y) * (1 - t) + phiFila(j0 + 1, x, y) * t;
+      let v = phiFila(j0, x, y) * (1 - t) + phiFila(j0 + 1, x, y) * t;
+      if (phiBrazos) { const b = phiBrazos(x, y, z); if (b < v) v = b; }
       return v > s0 ? v : s0;
     }
 
@@ -752,7 +1544,7 @@ function Nucleo3D() {
       for (const cand of candidatos) {
         huella.fill(0);
         for (let j = 0; j < LF.rows; j += paso) {
-          const F = filasF[j], S = filasS[j];
+          const F = filasF[j], S = filasSc[j];
           if (!F.length || !S.length) continue;
           // solo el cuerpo principal (intervalo más ancho de cada vista): las piezas
           // sueltas (brazos, aletas) son ambiguas desde el perfil y meterían ruido
@@ -790,7 +1582,7 @@ function Nucleo3D() {
       return { n: stats[k].n, detalle: stats };
     }
 
-    return { phi, LF, LS, LT, extF, extS, extT, ajustarExponente, setExponente: v => { n = v; } };
+    return { phi, LF, LS, LT, extF, extS, extT, ajustarExponente, setExponente: v => { n = v; }, cuerpo: cuerpo ? cuerpo.info : null };
   }
 
   /* ------------------------------------------------------------------ */
@@ -1400,6 +2192,10 @@ function Nucleo3D() {
       V[n] = v;
     }
     if (!V.frente && !V.atras) throw new Error('Hace falta al menos la vista de frente (o la de atrás).');
+    // con una persona: los huecos entre brazo y cuerpo (o entre las piernas) son reales
+    const esqEntrada = op.cuerpo === false ? null : entrada.esqueleto || null;
+    let huecosAbiertos = 0;
+    if (esqEntrada) for (const n of FRONTALES) if (V[n] && esqEntrada[n]) huecosAbiertos += abrirHuecosCuerpo(V[n], esqEntrada[n], op.tolerancia ?? 12);
     tiempos.segmentar = Date.now() - t0;
 
     // --- Medición: todas las vistas comparten la altura del objeto (= 1) ---
@@ -1444,7 +2240,7 @@ function Nucleo3D() {
     progreso('Construyendo siluetas y distancias', 0.14);
     const auto = op.exponente === 'auto' || op.exponente == null;
     let exponente = auto ? 2 : op.exponente === 'caja' || op.exponente >= 50 ? Infinity : +op.exponente;
-    const campo = crearCampo(V, { W, D, delta, margen: 3 * h + 6 * delta }, { ...op, exponente });
+    const campo = crearCampo(V, { W, D, delta, h, margen: 3 * h + 6 * delta }, { ...op, exponente, esqueleto: esqEntrada });
     if (auto && V.arriba) {
       // con perfiles: el exponente que mejor reproduce la vista de arriba; sin ellos, por llenado
       const aj = campo.ajustarExponente([2, 2.5, 3, 1.5, 4, 6, 10, Infinity]);
@@ -1526,6 +2322,7 @@ function Nucleo3D() {
         consistencia, avisos, tiempos,
         triangulos: res.ind.length / 3, vertices: res.pos.length / 3,
         volumen: vol, rejilla: [nx, ny, nz], voxel: h, exponente: exponente === Infinity ? 'caja' : exponente,
+        cuerpo: campo.cuerpo ? { ...campo.cuerpo, huecosAbiertos } : null,
       },
       mapas,
     };
@@ -1712,7 +2509,7 @@ function Nucleo3D() {
   }
 
   return {
-    NOMBRES, espejar, segmentar, medir, analizar, separarHoja, reconstruir,
+    NOMBRES, CADENAS, espejar, segmentar, medir, analizar, separarHoja, reconstruir, esqueletoDesdePose, abrirHuecosCuerpo,
     crearGLB, crearSTL, crearOBJ, crearZIP, volumen, cajaMalla,
     // expuestos para pruebas
     _interno: { TABLA_COMP, phiSuperelipse, llenadoSuperelipse, exponenteDesdeArriba, superficieNets, distanciaFirmada, intervalosFila, edt2, rasterizar },

@@ -22,4 +22,4 @@ Los cambios se borran al reiniciar las gafas. Si un juego va a tirones, usa "Nit
 
 ## Imagen a 3D
 
-En la carpeta [`imagen3d/`](imagen3d/) hay un programa aparte: convierte las vistas de un objeto (frente, espalda y perfiles) en un modelo 3D con medidas reales. Para usarlo, abre `imagen3d/index.html` en el navegador. Los detalles están en [imagen3d/README.md](imagen3d/README.md).
+En la carpeta [`imagen3d/`](imagen3d/) hay un programa aparte: convierte las vistas de un objeto (frente, espalda y perfiles) en un modelo 3D con medidas reales. Si las fotos son de una persona, una IA de pose marca su esqueleto y el programa separa los brazos y las piernas aunque toquen el cuerpo. Para usarlo, abre `imagen3d/index.html` en el navegador. Los detalles están en [imagen3d/README.md](imagen3d/README.md).
