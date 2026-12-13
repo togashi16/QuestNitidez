@@ -1,0 +1,283 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Imagen a 3D</title>
+<meta name="claude:search" content="Herramienta que convierte imágenes de un objeto (frente, atrás, perfiles derecho e izquierdo y, opcionalmente, arriba) en un modelo 3D cerrado y con textura. Mide cada imagen, ajusta el modelo a todas las siluetas y lo escala a medidas reales; muestra un visor 3D con cotas y exporta GLB, OBJ y STL. Parecido a un generador de imagen a 3D o a una reconstrucción por siluetas.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#dff1f7,#06222e);--ink:light-dark(#06222e,#e4f3f8);--panel:light-dark(#ffffff,#0b3040);--linea:light-dark(#b9d9e4,#1d4a5c);--suave:light-dark(#4a6773,#9cc0cc);--acento:#ff2e7e;--acento-ink:#fff;--rejilla:light-dark(rgba(6,34,46,.16),rgba(223,241,247,.14));--visor:light-dark(#eef8fb,#082a38)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,-apple-system,"Segoe UI",sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:"Space Grotesk",Inter,system-ui,sans-serif;font-weight:600;line-height:1.05;margin:0}
+h1{font-size:clamp(32px,4.4vw,48px)}
+h2{font-size:clamp(24px,3vw,34px);margin-bottom:14px}
+h3{font-size:18px;margin-bottom:8px}
+p{margin:0 0 10px;max-width:70ch}
+button,select,input{font:inherit;color:inherit}
+button{cursor:pointer}
+:focus-visible{outline:3px solid var(--acento);outline-offset:2px}
+.band{padding-block:clamp(20px,3vw,40px);padding-left:max(4vw,16px,env(safe-area-inset-left,0px));padding-right:max(4vw,16px,env(safe-area-inset-right,0px))}
+.cab{display:flex;flex-wrap:wrap;gap:8px 28px;align-items:end;justify-content:space-between;padding-bottom:16px}
+.cab p{color:var(--suave);margin:0;max-width:62ch}
+.app{display:grid;grid-template-columns:minmax(0,1.55fr) minmax(0,1fr);gap:18px;padding-top:0}
+@media(max-width:900px){.app{grid-template-columns:minmax(0,1fr)}}
+.visor{position:relative;background:var(--visor);border:1px solid var(--linea);border-radius:14px;overflow:hidden;min-height:clamp(340px,62vh,720px);display:flex;flex-direction:column}
+.lienzos{position:relative;flex:1;min-height:300px}
+.lienzos canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
+#capa2d{pointer-events:none;color:var(--ink)}
+#superpuesta{position:absolute;pointer-events:none;display:none;mix-blend-mode:multiply}
+:root[data-theme=dark] #superpuesta{mix-blend-mode:normal}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]) #superpuesta{mix-blend-mode:normal}}
+.barra{display:flex;flex-wrap:wrap;gap:6px;padding:8px;border-top:1px solid var(--linea);background:var(--panel);align-items:center}
+.grupo{display:flex;flex-wrap:wrap;gap:2px;background:var(--bg);border-radius:10px;padding:3px}
+.grupo button,.chip{border:0;background:transparent;padding:8px 11px;border-radius:8px;min-height:40px;font-size:14px;font-weight:500}
+.grupo button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+.chip{background:var(--bg)}
+.barra label{display:flex;gap:6px;align-items:center;font-size:14px;color:var(--suave);padding:0 6px}
+.barra input[type=range]{width:110px}
+.progreso{position:absolute;inset:auto 16px 16px 16px;background:var(--panel);border:1px solid var(--linea);border-radius:12px;padding:12px 14px;display:none;box-shadow:0 8px 30px rgba(6,34,46,.15)}
+.progreso.activo{display:block}
+.progreso b{font-weight:600}
+.pista{height:6px;background:var(--bg);border-radius:6px;margin-top:8px;overflow:hidden}
+.pista i{display:block;height:100%;width:0;background:var(--acento);transition:width .2s}
+.leyenda{position:absolute;left:14px;top:12px;font-size:13px;color:var(--suave);background:color-mix(in srgb,var(--visor) 80%,transparent);padding:4px 8px;border-radius:8px;pointer-events:none}
+.panel{display:flex;flex-direction:column;gap:14px}
+.caja{background:var(--panel);border:1px solid var(--linea);border-radius:14px;padding:14px}
+.ranuras{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+@media(max-width:420px){.ranuras{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.ranura{position:relative;border:1.5px dashed var(--linea);border-radius:10px;background:var(--bg);aspect-ratio:3/4;display:flex;flex-direction:column;overflow:hidden}
+.ranura.llena{border-style:solid}
+.ranura.sobre{border-color:var(--acento)}
+.ranura canvas{flex:1;width:100%;min-height:0;display:block}
+.ranura .nom{font-size:13px;font-weight:600;padding:6px 8px 0;display:flex;justify-content:space-between;gap:4px}
+.ranura .nom span{font-weight:400;color:var(--suave)}
+.ranura .med{font-size:12px;color:var(--suave);padding:0 8px 4px;min-height:18px}
+.ranura .vacia{flex:1;display:grid;place-items:center;text-align:center;font-size:13px;color:var(--suave);padding:6px;border:0;background:transparent}
+.ranura .acc{display:flex;gap:2px;padding:0 4px 4px}
+.ranura .acc button{flex:1;border:0;background:var(--panel);border-radius:6px;font-size:12px;padding:6px 2px;min-height:32px}
+.fila{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.boton{border:1.5px solid var(--ink);background:transparent;border-radius:10px;padding:9px 14px;min-height:44px;font-weight:600;font-size:15px}
+.principal{background:var(--acento);color:var(--acento-ink);border-color:var(--acento);width:100%;font-size:17px;min-height:52px}
+.principal:disabled{opacity:.55;cursor:default}
+.campo{display:grid;gap:4px;font-size:14px}
+.campo>span{color:var(--suave)}
+select,input[type=number]{background:var(--bg);border:1px solid var(--linea);border-radius:8px;padding:8px 10px;min-height:44px;font-size:16px}
+.medida{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr) minmax(0,.8fr);gap:8px}
+details summary{cursor:pointer;font-weight:600;min-height:32px;display:flex;align-items:center}
+.ajustes{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-top:10px}
+@media(max-width:420px){.ajustes{grid-template-columns:minmax(0,1fr)}}
+.ajustes .ancho{grid-column:1/-1}
+.ajustes small{color:var(--suave);font-size:13px;line-height:1.35}
+input[type=range]{accent-color:var(--acento);min-height:32px}
+input[type=checkbox]{accent-color:var(--acento);width:20px;height:20px}
+.check{display:flex;gap:8px;align-items:center;font-size:14px}
+.res{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr) minmax(0,1fr);gap:28px}
+@media(max-width:900px){.res{grid-template-columns:minmax(0,1fr)}}
+.cifras{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.cifra b{display:block;font-family:"Space Grotesk",Inter,sans-serif;font-size:clamp(26px,3.2vw,38px);line-height:1.05;font-weight:600;font-variant-numeric:tabular-nums}
+.cifra span{font-size:13px;color:var(--suave)}
+.otras{display:flex;flex-wrap:wrap;gap:6px 18px;margin-top:14px;font-size:14px;color:var(--suave)}
+.otras b{color:var(--ink);font-weight:600}
+.barras{display:grid;gap:8px}
+.bar{display:grid;grid-template-columns:5.5em minmax(0,1fr) 7.5em;gap:8px;align-items:center;font-size:14px}
+.bar .riel{height:10px;background:var(--bg);border-radius:6px;overflow:hidden}
+.bar .riel i{display:block;height:100%;background:var(--ink);border-radius:6px}
+.bar .riel i.mal{background:var(--acento)}
+.bar em{font-style:normal;color:var(--suave);font-variant-numeric:tabular-nums;text-align:right}
+.avisos{margin:10px 0 0;padding-left:18px;font-size:14px}
+.avisos li{margin-bottom:4px}
+.avisos li.ok{list-style:none;margin-left:-18px;color:var(--suave)}
+.descargas{display:flex;flex-wrap:wrap;gap:8px;margin-top:6px}
+.descargas button{flex:1 1 140px}
+.nota{font-size:13px;color:var(--suave)}
+.pasos{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr));gap:22px}
+.pasos div{border-top:3px solid var(--ink);padding-top:10px}
+.pasos div:first-child{border-top-color:var(--acento)}
+.resultados{background:var(--panel);border-block:1px solid var(--linea)}
+.oculto{display:none!important}
+.mensaje{font-size:14px;margin-top:8px;color:var(--suave)}
+.mensaje.error{color:var(--acento);font-weight:600}
+@media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+</style>
+</head>
+<body>
+<header class="band cab">
+  <div>
+    <h1>Imagen a 3D</h1>
+  </div>
+  <p>Carga el frente, la espalda y los perfiles de un objeto. El programa mide cada imagen, construye un modelo que coincide con todas las siluetas y lo escala a su tamaño real.</p>
+</header>
+
+<main class="band app">
+  <section class="visor" aria-label="Visor 3D">
+    <div class="lienzos">
+      <canvas id="gl"></canvas>
+      <canvas id="superpuesta"></canvas>
+      <canvas id="capa2d"></canvas>
+      <div class="leyenda" id="leyenda">Arrastra para girar · rueda o pellizco para acercar · clic derecho para mover</div>
+      <div class="progreso" id="progreso" role="status" aria-live="polite"><b id="progTexto">Preparando…</b><div class="pista"><i id="progBarra"></i></div></div>
+    </div>
+    <div class="barra">
+      <div class="grupo" id="modos" role="group" aria-label="Aspecto">
+        <button data-modo="textura" aria-pressed="true">Textura</button>
+        <button data-modo="arcilla" aria-pressed="false">Arcilla</button>
+        <button data-modo="malla" aria-pressed="false">Malla</button>
+      </div>
+      <div class="grupo" id="vistasBtn" role="group" aria-label="Punto de vista">
+        <button data-vista="libre" aria-pressed="true">Libre</button>
+        <button data-vista="frente" aria-pressed="false">Frente</button>
+        <button data-vista="derecha" aria-pressed="false">Der.</button>
+        <button data-vista="atras" aria-pressed="false">Atrás</button>
+        <button data-vista="izquierda" aria-pressed="false">Izq.</button>
+        <button data-vista="arriba" aria-pressed="false">Arriba</button>
+      </div>
+      <label id="compararEt" title="Superpone la imagen original en las vistas fijas">Comparar <input type="range" id="comparar" min="0" max="1" step="0.05" value="0"></label>
+      <label><input type="checkbox" id="cotas" checked> Cotas</label>
+      <button class="chip" id="captura">Captura</button>
+    </div>
+  </section>
+
+  <aside class="panel">
+    <div class="caja">
+      <div class="fila" style="justify-content:space-between;margin-bottom:10px">
+        <h3 style="margin:0">Vistas</h3>
+        <div class="fila">
+          <button class="chip" id="cargarVarias">Cargar varias</button>
+          <button class="chip" id="cargarHoja">Hoja de turnaround</button>
+          <button class="chip" id="ejemplo">Ejemplo</button>
+        </div>
+      </div>
+      <div class="ranuras" id="ranuras"></div>
+      <p class="nota" id="notaEjemplo" style="margin:8px 0 0">Imágenes de muestra: un pingüino de 17,4 cm. Toca una vista para cambiarla o arrastra tus imágenes encima.</p>
+      <input type="file" id="archivo" accept="image/*" hidden>
+      <input type="file" id="archivos" accept="image/*" multiple hidden>
+      <input type="file" id="archivoHoja" accept="image/*" hidden>
+      <div class="mensaje" id="mensaje"></div>
+    </div>
+
+    <div class="caja">
+      <h3>Medida real</h3>
+      <div class="medida">
+        <select id="medidaTipo" aria-label="Qué dimensión conoces">
+          <option value="alto">Alto</option>
+          <option value="ancho">Ancho</option>
+          <option value="profundidad">Profundidad</option>
+        </select>
+        <input type="number" id="medidaValor" min="0" step="any" value="17.4" aria-label="Valor">
+        <select id="medidaUnidad" aria-label="Unidad">
+          <option value="mm">mm</option>
+          <option value="cm" selected>cm</option>
+          <option value="m">m</option>
+          <option value="in">pulg</option>
+        </select>
+      </div>
+      <p class="nota" style="margin:8px 0 0">Con una sola medida conocida, las otras dos salen de las imágenes.</p>
+    </div>
+
+    <button class="boton principal" id="generar">Generar modelo 3D</button>
+
+    <details class="caja" id="detAjustes">
+      <summary>Ajustes</summary>
+      <div class="ajustes">
+        <label class="campo"><span>Detalle</span>
+          <select id="resolucion">
+            <option value="160">Rápido</option>
+            <option value="256" selected>Normal</option>
+            <option value="384">Alto</option>
+            <option value="512">Máximo</option>
+          </select>
+        </label>
+        <label class="campo"><span>Forma de la sección</span>
+          <select id="forma">
+            <option value="auto" selected>Automática</option>
+            <option value="2">Redonda (orgánico)</option>
+            <option value="2.6">Suave</option>
+            <option value="4">Firme</option>
+            <option value="8">Recta</option>
+            <option value="caja">Caja (casco visual clásico)</option>
+          </select>
+        </label>
+        <small class="ancho">Automática usa la vista de arriba si la hay (círculo → redonda, rectángulo → recta); si no, redonda. Las siluetas se respetan igual con cualquier forma.</small>
+        <label class="campo"><span>Suavizado <output id="suavizadoV">4</output></span><input type="range" id="suavizado" min="0" max="12" step="1" value="4"></label>
+        <label class="campo"><span>Tolerancia de fondo <output id="toleranciaV">12</output></span><input type="range" id="tolerancia" min="2" max="40" step="1" value="12"></label>
+        <label class="campo"><span>Vistas opuestas</span>
+          <select id="combinar">
+            <option value="promedio" selected>Promediar</option>
+            <option value="interseccion">Intersección estricta</option>
+          </select>
+        </label>
+        <label class="campo"><span>Textura</span>
+          <select id="tamTextura">
+            <option value="1024">1024 px</option>
+            <option value="2048" selected>2048 px</option>
+            <option value="4096">4096 px</option>
+          </select>
+        </label>
+        <label class="campo ancho"><span>Profundidad si falta el perfil: <output id="ratioV">1,00</output> × ancho</span><input type="range" id="ratio" min="0.3" max="1.5" step="0.05" value="1"></label>
+        <label class="check ancho"><input type="checkbox" id="huecos"> Detectar huecos interiores (asas, brazos en jarra)</label>
+        <label class="check ancho"><input type="checkbox" id="autoOrientar" checked> Corregir solo los perfiles al revés o intercambiados</label>
+      </div>
+    </details>
+  </aside>
+</main>
+
+<section class="band resultados" id="resultados" aria-live="polite">
+  <div class="res">
+    <div>
+      <h2>Medidas del modelo</h2>
+      <div class="cifras">
+        <div class="cifra"><b id="rAlto">–</b><span>Alto</span></div>
+        <div class="cifra"><b id="rAncho">–</b><span>Ancho</span></div>
+        <div class="cifra"><b id="rProf">–</b><span id="rProfEt">Profundidad</span></div>
+      </div>
+      <div class="otras">
+        <span>Volumen <b id="rVol">–</b></span>
+        <span>Triángulos <b id="rTri">–</b></span>
+        <span>Sección <b id="rForma">–</b></span>
+        <span>Tiempo <b id="rTiempo">–</b></span>
+      </div>
+      <h3 style="margin-top:22px">Descargar</h3>
+      <div class="descargas">
+        <button class="boton" id="dGLB" disabled>GLB con textura</button>
+        <button class="boton" id="dOBJ" disabled>OBJ + textura (ZIP)</button>
+        <button class="boton" id="dSTL" disabled>STL para imprimir</button>
+      </div>
+      <p class="nota" id="notaDescarga" style="margin-top:8px">GLB y OBJ en metros; STL en milímetros, cerrado y listo para el laminador.</p>
+    </div>
+    <div>
+      <h2>Fidelidad a cada imagen</h2>
+      <p class="nota">Silueta del modelo comparada con cada imagen: coincidencia (IoU) y error medio del contorno en píxeles de la imagen original.</p>
+      <div class="barras" id="barras"></div>
+    </div>
+    <div>
+      <h2>Consistencia</h2>
+      <div class="barras" id="consistencia"></div>
+      <ul class="avisos" id="avisos"></ul>
+    </div>
+  </div>
+</section>
+
+<section class="band">
+  <h2>Cómo sacar el mejor resultado</h2>
+  <div class="pasos">
+    <div><h3>Vistas rectas</h3><p>Frente, espalda y perfiles a 90°, con la cámara lejos y zoom (o dibujos ortográficos). Las fotos de cerca deforman por la perspectiva.</p></div>
+    <div><h3>Fondo liso</h3><p>Fondo de un solo color o PNG transparente. Revisa la zona tachada de cada miniatura: es lo que se tomó como fondo.</p></div>
+    <div><h3>Perfiles bien orientados</h3><p>En «Derecho» el objeto mira a la derecha de la imagen; en «Izquierdo», a la izquierda. Si no, el programa lo corrige o puedes voltearlo.</p></div>
+    <div><h3>Vista de arriba para objetos rectos</h3><p>Muebles, cajas o aparatos: añade la vista superior y la sección se vuelve recta sola. Para figuras y botellas, redonda.</p></div>
+    <div><h3>Brazos separados</h3><p>Personajes en pose T o A: si los brazos o aletas tocan el cuerpo de frente, el programa no puede saber dónde acaba uno y empieza el otro.</p></div>
+  </div>
+  <p class="nota" style="margin-top:18px">Lo que ninguna imagen muestra (el interior de una taza, huecos que no se ven de frente ni de lado) no se puede medir: el programa lo cierra con la forma más simple coherente con todas las siluetas. Todo se procesa en tu navegador; las imágenes no se suben a ningún sitio.</p>
+</section>
+
+<script src="nucleo.js"></script>
+<script src="visor.js"></script>
+<script src="ejemplo.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

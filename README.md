@@ -17,3 +17,9 @@ GitHub lo compila solo: pestaña **Actions** → último "Compilar APK" → desc
 4. Elige una resolución y vuelve a abrir el juego.
 
 Los cambios se borran al reiniciar las gafas. Si un juego va a tirones, usa "Nitidez media" o "Fábrica".
+
+---
+
+## Imagen a 3D
+
+En la carpeta [`imagen3d/`](imagen3d/) hay un programa aparte: convierte las vistas de un objeto (frente, espalda y perfiles) en un modelo 3D con medidas reales. Para usarlo, abre `imagen3d/index.html` en el navegador. Los detalles están en [imagen3d/README.md](imagen3d/README.md).
