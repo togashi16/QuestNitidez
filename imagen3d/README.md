@@ -39,7 +39,7 @@ Si las fotos son de una persona, una IA de pose (MediaPipe Pose Landmarker, dent
 - **Control de calidad.** Si la IA no ve bien a la persona, o sus articulaciones caen fuera de la silueta, no se usa: el objeto se reconstruye de la forma normal. Con el ejemplo del pingüino la IA ni se carga.
 - **Revisar esqueleto.** Abre un editor en el que se pueden arrastrar los puntos de cada vista, volver a detectar con IA, colocar una plantilla o descartar una vista. La casilla **Detectar con IA** desactiva la detección automática.
 
-Los archivos de la IA (unos 25 MB, en `ia/`) se descargan solo la primera vez que aparece una persona.
+Los archivos de la IA (unos 25 MB, en `ia/`) se descargan solo la primera vez que aparece una persona. Donde la IA no puede cargarse (abriendo el archivo sin servidor, o sin la carpeta `ia/`), el esqueleto se coloca a mano, y el ejemplo de la persona usa la pose que la IA detectó al prepararlo.
 
 ## Precisión medida
 

@@ -378,6 +378,7 @@
   }
 
   function textoCuerpo(html) { $('cuerpoEstado').innerHTML = html; }
+  const escaparHTML = t => String(t).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
   function resumenCuerpo() {
     const act = esqueletosActivos();
@@ -391,7 +392,9 @@
     }
     const nombres = VISTAS_CUERPO.filter(id => act[id]).map(id => EN_VISTA[id]);
     const lista = nombres.length > 1 ? nombres.slice(0, -1).join(', ') + ' y ' + nombres[nombres.length - 1] : nombres[0];
-    textoCuerpo(`<b>Persona detectada</b> en ${lista}. Brazos y piernas se separan siguiendo el esqueleto; los bordes salen de la silueta y de la foto.`);
+    const guardada = VISTAS_CUERPO.some(id => act[id] && estado.cuerpo.ia[id] && estado.cuerpo.ia[id].guardada && estado.cuerpo.ia[id].esq === act[id]);
+    textoCuerpo(`<b>Persona detectada</b> en ${lista}. Brazos y piernas se separan siguiendo el esqueleto; los bordes salen de la silueta y de la foto.` +
+      (guardada ? ` <br>La IA de pose no se puede cargar aquí (${escaparHTML(estado.cuerpo.motivoSinIA || '')}): en el ejemplo se usa el esqueleto que la IA detectó al prepararlo. Con tus fotos, colócalo con «Revisar esqueleto».` : ''));
   }
 
   let deteccionEnCurso = 0;
@@ -425,9 +428,21 @@
           }
         } catch (e) {
           if (turno !== deteccionEnCurso) return;
-          textoCuerpo(`La IA de pose no está disponible aquí (${String(e.message).replace(/\.$/, "")}). Puedes colocar el esqueleto a mano con «Revisar esqueleto».`);
-          pintarRanuras();
-          return;
+          const motivo = String(e.message).replace(/\.$/, '');
+          // en la persona de ejemplo queda la pose que la IA detectó al preparar el ejemplo
+          let guardadas = 0;
+          for (const id of pendientes) {
+            const v = estado.vistas[id];
+            if (!v || !v.poseGuardada || v.volteada) continue;
+            estado.cuerpo.ia[id] = { img: efectiva(id), lm: v.poseGuardada, esq: valorarPose(id, v.poseGuardada), guardada: true };
+            guardadas++;
+          }
+          if (!guardadas) {
+            textoCuerpo(`La IA de pose no está disponible aquí (${escaparHTML(motivo)}). Puedes colocar el esqueleto a mano con «Revisar esqueleto».`);
+            pintarRanuras();
+            return;
+          }
+          estado.cuerpo.motivoSinIA = motivo;
         }
       }
     }
@@ -863,7 +878,10 @@
   }
   async function cargarPersona() {
     estado.vistas = {}; estado.analisis = {};
-    for (const id of VISTAS_CUERPO) ponerVista(id, await aRGBA(EJEMPLO_HUMANO[id]), `persona_${id}.png`);
+    for (const id of VISTAS_CUERPO) {
+      ponerVista(id, await aRGBA(EJEMPLO_HUMANO[id]), `persona_${id}.png`);
+      if (typeof EJEMPLO_POSE !== 'undefined' && EJEMPLO_POSE[id]) estado.vistas[id].poseGuardada = EJEMPLO_POSE[id];
+    }
     $('medidaTipo').value = 'alto'; $('medidaValor').value = '169.6'; $('medidaUnidad').value = 'cm';
     $('notaEjemplo').textContent = 'Imágenes de muestra: una persona de 169,6 cm con los brazos pegados al cuerpo de hombro a mano. La IA marca el esqueleto y el programa separa brazos y piernas.';
     $('notaEjemplo').classList.remove('oculto');
